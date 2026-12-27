@@ -12,8 +12,8 @@ android {
         applicationId = "com.personal.xpanleica"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0-Pro"
+        versionCode = 3
+        versionName = "3.0-Ultra"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -31,7 +31,7 @@ android {
         }
         debug {
             applicationIdSuffix = ".debug"
-            versionNameSuffix = "-pro"
+            versionNameSuffix = "-ultra"
         }
     }
 
@@ -69,13 +69,11 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    // CameraX 1.4.0
     val cameraxVersion = "1.4.0"
     implementation("androidx.camera:camera-core:$cameraxVersion")
     implementation("androidx.camera:camera-camera2:$cameraxVersion")
     implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
     implementation("androidx.camera:camera-view:$cameraxVersion")
 
-    // EXIF handling
     implementation("androidx.exifinterface:exifinterface:1.3.7")
 }

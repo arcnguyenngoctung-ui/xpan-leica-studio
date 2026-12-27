@@ -15,7 +15,7 @@ enum class CameraBodyMode(
         defaultRatio = AspectRatioMode.XPAN_65_24,
         defaultLensTag = "HASSELBLAD XPAN 45mm f/4",
         defaultSfx = ShutterSfxStyle.XPAN_ADVANCE,
-        defaultBadge = BadgeStyle.HASSELBLAD_ORANGE,
+        defaultBadge = BadgeStyle.TART_ORANGE,
         accentHex = 0xFFFF6B00
     ),
     LEICA(
@@ -23,15 +23,15 @@ enum class CameraBodyMode(
         defaultRatio = AspectRatioMode.LEICA_3_2,
         defaultLensTag = "LEICA SUMMILUX-M 35mm f/1.4 ASPH",
         defaultSfx = ShutterSfxStyle.LEICA_M_CLOTH,
-        defaultBadge = BadgeStyle.LEICA_RED,
+        defaultBadge = BadgeStyle.TART_RED,
         accentHex = 0xFFE21B24
     ),
     X2D(
-        label = "X2D 100C",
+        label = "X2D II",
         defaultRatio = AspectRatioMode.X2D_4_3,
         defaultLensTag = "HASSELBLAD XCD 38mm f/2.5V",
         defaultSfx = ShutterSfxStyle.HASSELBLAD_LEAF,
-        defaultBadge = BadgeStyle.HASSELBLAD_ORANGE,
+        defaultBadge = BadgeStyle.TART_ORANGE,
         accentHex = 0xFFFF6B00
     )
 }
@@ -45,18 +45,31 @@ enum class AspectRatioMode(val label: String, val shortLabel: String, val ratio:
 }
 
 enum class FocalPreset(val label: String, val zoomRatio: Float) {
-    MM_24("24mm", 1.0f),
-    MM_35("35mm", 1.45f),
-    MM_50("50mm", 2.0f),
-    MM_75("75mm", 3.0f)
+    MM_23("23mm", 1.0f),
+    MM_35("35mm", 1.5f),
+    MM_50("50mm", 2.1f),
+    MM_75("75mm", 3.1f),
+    MM_111("111mm", 4.6f)
+}
+
+enum class CaptureQualityMode(val label: String, val maxEdgePx: Int) {
+    HQ("HQ 4K", 4096),
+    FAST("FAST", 2048)
+}
+
+enum class ShutterVisualMode(val label: String) {
+    FILM_DEVELOP("Rửa phim"),
+    INSTANT_FLASH("Màn chập")
 }
 
 enum class LookBrand(val label: String) {
     LEICA("LEICA"),
-    HASSELBLAD("XPAN / HB")
+    HASSELBLAD("XPAN / HB"),
+    CUSTOM("CÁ NHÂN")
 }
 
 enum class FrameStyle(val label: String) {
+    LUNA_MAGAZINE("Tạp chí Luna"),
     LEICA_WHITE("Leica Trắng"),
     HASSELBLAD_DARK("HB Đen Mờ"),
     XPAN_FILM("Phim XPan"),
@@ -65,9 +78,9 @@ enum class FrameStyle(val label: String) {
 }
 
 enum class BadgeStyle(val label: String) {
-    LEICA_RED("Chấm đỏ Leica"),
-    HASSELBLAD_ORANGE("Chấm cam HB"),
-    MONO("Đơn sắc"),
+    TART_RED("Tart Đỏ"),
+    TART_ORANGE("Tart Cam"),
+    MONO("Tart Đơn sắc"),
     NONE("Ẩn")
 }
 
@@ -106,30 +119,60 @@ data class ColorLook(
     val isBw: Boolean = false
 )
 
+data class PaletteOffset(
+    val x: Float = 0f,
+    val y: Float = 0f
+)
+
+data class ManualColorTune(
+    val contrast: Float = 0f,
+    val warmth: Float = 0f,
+    val tint: Float = 0f,
+    val saturation: Float = 0f,
+    val sharpness: Float = 0.25f
+)
+
 data class PersonalConfig(
-    val brandName: String = "PERSONAL EDITION",
+    val brandName: String = "Tungfart",
+    val logoText: String = "Tart",
     val lensTag: String = "LEICA SUMMILUX-M 35mm f/1.4 ASPH",
     val iso: String = "ISO 200",
     val aperture: String = "f/1.4",
     val shutter: String = "1/500s",
-    val frameStyle: FrameStyle = FrameStyle.LEICA_WHITE,
-    val badgeStyle: BadgeStyle = BadgeStyle.LEICA_RED,
+    val frameStyle: FrameStyle = FrameStyle.LUNA_MAGAZINE,
+    val badgeStyle: BadgeStyle = BadgeStyle.TART_RED,
     val shutterSfx: ShutterSfxStyle = ShutterSfxStyle.LEICA_M_CLOTH,
+    val shutterVisual: ShutterVisualMode = ShutterVisualMode.FILM_DEVELOP,
+    val qualityMode: CaptureQualityMode = CaptureQualityMode.HQ,
     val showDate: Boolean = true,
     val showLevel: Boolean = true,
     val liveFilterPreview: Boolean = true,
-    val grainAmount: Float = 0.14f,
-    val vignetteAmount: Float = 0.24f
+    val grainAmount: Float = 0.12f,
+    val vignetteAmount: Float = 0.22f,
+    val shotCounter: Int = 1
 )
 
 object ColorLookLibrary {
-    val ALL: List<ColorLook> = listOf(
+    val BUILT_IN: List<ColorLook> = listOf(
+        ColorLook(
+            id = "leica_m9_ccd",
+            brand = LookBrand.LEICA,
+            name = "Leica M9 CCD",
+            tag = "Kodak CCD",
+            swatchHex = 0xFFE21B24,
+            description = "Huyền thoại cảm biến CCD Leica M9: tương phản dày, xanh cobalt sâu và sắc vàng ấm giàu chiều sâu.",
+            matrix3x3 = floatArrayOf(1.09f, 0.02f, -0.04f, -0.01f, 1.02f, -0.01f, -0.03f, 0.02f, 1.06f),
+            contrast = 1.18f,
+            brightness = -4f,
+            saturation = 1.10f,
+            vignetteBoost = 0.18f
+        ),
         ColorLook(
             id = "leica_authentic",
             brand = LookBrand.LEICA,
             name = "Leica Authentic",
             tag = "M11 / Q3",
-            swatchHex = 0xFFE21B24,
+            swatchHex = 0xFFB91C1C,
             description = "Vùng tối sâu, tương phản vi mô tự nhiên, tông da ấm thực tế.",
             matrix3x3 = floatArrayOf(1.04f, 0.01f, -0.02f, 0.00f, 1.00f, -0.01f, -0.02f, 0.00f, 0.96f),
             contrast = 1.12f,
@@ -233,10 +276,10 @@ object ColorLookLibrary {
         ColorLook(
             id = "xpan_cine800t",
             brand = LookBrand.HASSELBLAD,
-            name = "XPan Cine 800T",
+            name = "Hassle Cinema",
             tag = "Night 800T",
             swatchHex = 0xFFF97316,
-            description = "Phim nhựa tungsten 800T cho ảnh đêm 65:24 ánh đèn cam & bóng xanh.",
+            description = "Đậm đà, sâu lắng, chất điện ảnh bụi bặm cho ảnh đêm 65:24.",
             matrix3x3 = floatArrayOf(1.04f, -0.02f, -0.02f, -0.02f, 1.02f, 0.04f, 0.00f, 0.06f, 1.14f),
             contrast = 1.14f,
             brightness = -4f,

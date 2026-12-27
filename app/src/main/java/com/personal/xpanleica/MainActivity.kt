@@ -83,9 +83,9 @@ private fun PermissionGate(initialBodyMode: CameraBodyMode) {
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text("XPAN × LEICA PRO", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("TART CAM v3.0 ULTRA", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    "Ứng dụng cần quyền Camera để mở ống ngắm 65:24 trực tiếp, áp bộ màu Leica thời gian thực và chụp ảnh.",
+                    "Ứng dụng cần quyền Camera để mở ống ngắm 65:24, áp bộ màu Leica & 3D LUT thời gian thực.",
                     color = Color(0xFFA1A1AA),
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center

@@ -46,7 +46,31 @@ object ImageProcessor {
         return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
     }
 
-    fun buildColorMatrix(look: ColorLook, intensity: Float): ColorMatrix {
+    fun blendDoubleExposure(frame1: Bitmap, frame2: Bitmap): Bitmap {
+        val w = frame2.width
+        val h = frame2.height
+        val scaled1 = if (frame1.width == w && frame1.height == h) frame1
+        else Bitmap.createScaledBitmap(frame1, w, h, true)
+
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val p1 = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(scaled1, 0f, 0f, p1)
+
+        val p2 = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+            alpha = 185
+        }
+        canvas.drawBitmap(frame2, 0f, 0f, p2)
+        return out
+    }
+
+    fun buildColorMatrix(
+        look: ColorLook,
+        intensity: Float,
+        palette: PaletteOffset = PaletteOffset(),
+        manual: ManualColorTune = ManualColorTune()
+    ): ColorMatrix {
         val mix = intensity.coerceIn(0f, 1f)
         val m = look.matrix3x3
 
@@ -59,12 +83,27 @@ object ImageProcessor {
 
         val result = ColorMatrix(blended)
 
-        val targetSat = if (look.isBw) 1f - mix else 1f + (look.saturation - 1f) * mix
-        val satMatrix = ColorMatrix().apply { setSaturation(targetSat.coerceIn(0f, 2f)) }
+        val warmR = 1f + manual.warmth * 0.28f
+        val warmB = 1f - manual.warmth * 0.28f
+        val tintG = 1f - manual.tint * 0.22f
+        val wbMatrix = ColorMatrix(
+            floatArrayOf(
+                warmR, 0f, 0f, 0f, 0f,
+                0f, tintG, 0f, 0f, 0f,
+                0f, 0f, warmB, 0f, 0f,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        result.postConcat(wbMatrix)
+
+        val baseSat = if (look.isBw) 1f - mix else 1f + (look.saturation - 1f) * mix
+        val targetSat = (baseSat + palette.x * 0.45f + manual.saturation).coerceIn(0f, 2.2f)
+        val satMatrix = ColorMatrix().apply { setSaturation(targetSat) }
         result.postConcat(satMatrix)
 
-        val c = 1f + (look.contrast - 1f) * mix
-        val t = (1f - c) * 128f + look.brightness * mix
+        val c = (1f + (look.contrast - 1f) * mix + manual.contrast).coerceIn(0.55f, 1.85f)
+        val bShift = look.brightness * mix + palette.y * 36f
+        val t = (1f - c) * 128f + bShift
         val contrastMatrix = ColorMatrix(
             floatArrayOf(
                 c, 0f, 0f, 0f, t,
@@ -82,17 +121,29 @@ object ImageProcessor {
         aspectMode: AspectRatioMode,
         look: ColorLook,
         intensity: Float,
+        palette: PaletteOffset,
+        manual: ManualColorTune,
+        activeLut: CubeLut?,
+        focalLabel: String,
         config: PersonalConfig
     ): Bitmap {
-        val cropped = cropToRatio(source, aspectMode.ratio)
+        val cropped = cropToRatio(source, aspectMode.ratio, config.qualityMode.maxEdgePx)
         val photoW = cropped.width
         val photoH = cropped.height
 
-        val graded = Bitmap.createBitmap(photoW, photoH, Bitmap.Config.ARGB_8888)
+        var graded = Bitmap.createBitmap(photoW, photoH, Bitmap.Config.ARGB_8888)
         val gCanvas = Canvas(graded)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        paint.colorFilter = ColorMatrixColorFilter(buildColorMatrix(look, intensity))
+        paint.colorFilter = ColorMatrixColorFilter(buildColorMatrix(look, intensity, palette, manual))
         gCanvas.drawBitmap(cropped, 0f, 0f, paint)
+
+        if (activeLut != null) {
+            graded = Lut3DEngine.applyCubeLut(graded, activeLut, intensity)
+        }
+
+        if (manual.sharpness > 0.05f && config.qualityMode == CaptureQualityMode.HQ) {
+            graded = applyFastSharpen(graded, manual.sharpness * 0.45f)
+        }
 
         if (config.grainAmount > 0.02f) {
             applyGrain(graded, config.grainAmount)
@@ -100,6 +151,7 @@ object ImageProcessor {
 
         val totalVignette = (config.vignetteAmount + look.vignetteBoost * intensity).coerceIn(0f, 1f)
         if (totalVignette > 0.02f) {
+            val vCanvas = Canvas(graded)
             val cx = photoW / 2f
             val cy = photoH / 2f
             val outerR = hypot(cx.toDouble(), cy.toDouble()).toFloat() * 1.06f
@@ -111,13 +163,85 @@ object ImageProcessor {
                     Shader.TileMode.CLAMP
                 )
             }
-            gCanvas.drawRect(0f, 0f, photoW.toFloat(), photoH.toFloat(), vigPaint)
+            vCanvas.drawRect(0f, 0f, photoW.toFloat(), photoH.toFloat(), vigPaint)
         }
 
         if (config.frameStyle == FrameStyle.NONE) {
             return graded
         }
 
+        val lookDisplay = activeLut?.name ?: look.name
+        return if (config.frameStyle == FrameStyle.LUNA_MAGAZINE) {
+            drawLunaMagazineFrame(graded, lookDisplay, focalLabel, config)
+        } else {
+            drawClassicFrame(graded, lookDisplay, config)
+        }
+    }
+
+    private fun drawLunaMagazineFrame(
+        photo: Bitmap,
+        lookDisplay: String,
+        focalLabel: String,
+        config: PersonalConfig
+    ): Bitmap {
+        val photoW = photo.width
+        val photoH = photo.height
+        val padSide = (photoW * 0.048f).roundToInt()
+        val padTop = max(110, (photoW * 0.115f).roundToInt())
+        val padBottom = max(130, (photoW * 0.135f).roundToInt())
+
+        val outW = photoW + padSide * 2
+        val outH = photoH + padTop + padBottom
+
+        val result = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(result)
+        canvas.drawColor(Color.parseColor("#FAF9F6"))
+        canvas.drawBitmap(photo, padSide.toFloat(), padTop.toFloat(), null)
+
+        val centerX = outW / 2f
+
+        val topPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#141416")
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textSize = max(26f, padTop * 0.25f)
+            letterSpacing = 0.28f
+            textAlign = Paint.Align.CENTER
+        }
+        canvas.drawText(
+            config.brandName.ifBlank { "TUNGFART" }.uppercase(),
+            centerX,
+            padTop * 0.58f,
+            topPaint
+        )
+
+        val deviceLabel = "${Build.MANUFACTURER.uppercase()} ${Build.MODEL.uppercase()}"
+        val modelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#18181B")
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textSize = max(22f, padBottom * 0.175f)
+            letterSpacing = 0.06f
+            textAlign = Paint.Align.CENTER
+        }
+        val exifPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#71717A")
+            typeface = Typeface.MONOSPACE
+            textSize = max(16f, padBottom * 0.125f)
+            textAlign = Paint.Align.CENTER
+        }
+
+        val baseY = padTop + photoH + padBottom * 0.44f
+        canvas.drawText("${config.logoText.uppercase()}  ·  $deviceLabel", centerX, baseY, modelPaint)
+
+        val dateStr = if (config.showDate) "  ·  ${SimpleDateFormat("yyyy.MM.dd", Locale.US).format(Date())}" else ""
+        val exifLine = "FL $focalLabel   ${config.aperture}   ${config.shutter}   ${config.iso}   ·   $lookDisplay$dateStr"
+        canvas.drawText(exifLine, centerX, baseY + padBottom * 0.24f, exifPaint)
+
+        return result
+    }
+
+    private fun drawClassicFrame(photo: Bitmap, lookDisplay: String, config: PersonalConfig): Bitmap {
+        val photoW = photo.width
+        val photoH = photo.height
         val padSide = when (config.frameStyle) {
             FrameStyle.POLAROID -> (photoW * 0.055f).roundToInt()
             else -> (photoW * 0.032f).roundToInt()
@@ -144,10 +268,10 @@ object ImageProcessor {
             FrameStyle.POLAROID -> Color.parseColor("#FDFDFB")
             FrameStyle.HASSELBLAD_DARK -> Color.parseColor("#0E0E11")
             FrameStyle.XPAN_FILM -> Color.parseColor("#070708")
-            FrameStyle.NONE -> Color.BLACK
+            else -> Color.BLACK
         }
         canvas.drawColor(bgColor)
-        canvas.drawBitmap(graded, padSide.toFloat(), padTop.toFloat(), null)
+        canvas.drawBitmap(photo, padSide.toFloat(), padTop.toFloat(), null)
 
         if (config.frameStyle == FrameStyle.XPAN_FILM) {
             val filmPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -156,9 +280,9 @@ object ImageProcessor {
                 textSize = max(18f, padTop * 0.36f)
             }
             val topY = padTop * 0.62f
-            canvas.drawText("▲ 35A   XPAN 65×24", padSide.toFloat(), topY, filmPaint)
+            canvas.drawText("▲ 35A   TART XPAN 65×24", padSide.toFloat(), topY, filmPaint)
             filmPaint.textAlign = Paint.Align.RIGHT
-            canvas.drawText("${look.name.uppercase()}   36A ▲", (outW - padSide).toFloat(), topY, filmPaint)
+            canvas.drawText("${lookDisplay.uppercase()}   36A ▲", (outW - padSide).toFloat(), topY, filmPaint)
         }
 
         val primaryColor = if (isLight) Color.parseColor("#111113") else Color.parseColor("#F4F4F5")
@@ -169,29 +293,24 @@ object ImageProcessor {
 
         var leftX = padSide.toFloat()
         if (config.badgeStyle != BadgeStyle.NONE) {
-            val radius = max(14f, footerH * (if (config.frameStyle == FrameStyle.POLAROID) 0.13f else 0.17f))
+            val radius = max(18f, footerH * (if (config.frameStyle == FrameStyle.POLAROID) 0.14f else 0.19f))
             val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = when (config.badgeStyle) {
-                    BadgeStyle.LEICA_RED -> Color.parseColor("#E21B24")
-                    BadgeStyle.HASSELBLAD_ORANGE -> Color.parseColor("#FF6B00")
+                    BadgeStyle.TART_RED -> Color.parseColor("#E21B24")
+                    BadgeStyle.TART_ORANGE -> Color.parseColor("#FF6B00")
                     BadgeStyle.MONO -> if (isLight) Color.parseColor("#18181B") else Color.parseColor("#E4E4E7")
                     BadgeStyle.NONE -> Color.TRANSPARENT
                 }
             }
             canvas.drawCircle(leftX + radius, centerY, radius, badgePaint)
 
-            val monoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val logoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = if (config.badgeStyle == BadgeStyle.MONO && !isLight) Color.BLACK else Color.WHITE
-                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-                textSize = radius * 0.95f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                textSize = radius * 0.56f
                 textAlign = Paint.Align.CENTER
             }
-            val letter = when (config.badgeStyle) {
-                BadgeStyle.LEICA_RED -> "L"
-                BadgeStyle.HASSELBLAD_ORANGE -> "H"
-                else -> "X"
-            }
-            canvas.drawText(letter, leftX + radius, centerY + radius * 0.34f, monoPaint)
+            canvas.drawText(config.logoText.ifBlank { "Tart" }, leftX + radius, centerY + radius * 0.20f, logoPaint)
             leftX += radius * 2 + footerH * 0.15f
         }
 
@@ -206,7 +325,7 @@ object ImageProcessor {
             textSize = subSize
         }
 
-        canvas.drawText(config.brandName.ifBlank { "PERSONAL EDITION" }.uppercase(), leftX, centerY - subSize * 0.15f, titlePaint)
+        canvas.drawText(config.brandName.ifBlank { "TUNGFART" }.uppercase(), leftX, centerY - subSize * 0.15f, titlePaint)
         canvas.drawText(config.lensTag, leftX, centerY + subSize * 1.15f, subPaint)
 
         val rightX = (outW - padSide).toFloat()
@@ -222,13 +341,13 @@ object ImageProcessor {
         if (config.showDate) {
             val dateStr = SimpleDateFormat("yyyy.MM.dd", Locale.US).format(Date())
             subPaint.textAlign = Paint.Align.RIGHT
-            canvas.drawText("${look.name} • $dateStr", rightX, centerY + subSize * 1.15f, subPaint)
+            canvas.drawText("$lookDisplay • $dateStr", rightX, centerY + subSize * 1.15f, subPaint)
         }
 
         return result
     }
 
-    private fun cropToRatio(source: Bitmap, targetRatio: Float): Bitmap {
+    private fun cropToRatio(source: Bitmap, targetRatio: Float, maxEdge: Int): Bitmap {
         val srcRatio = source.width.toFloat() / source.height.toFloat()
         val cropW: Int
         val cropH: Int
@@ -247,7 +366,6 @@ object ImageProcessor {
             cropY = (source.height - cropH) / 2
         }
 
-        val maxEdge = 2400
         val cropped = Bitmap.createBitmap(source, cropX, cropY, cropW, cropH)
         return if (max(cropW, cropH) > maxEdge) {
             val scale = maxEdge.toFloat() / max(cropW, cropH).toFloat()
@@ -257,12 +375,50 @@ object ImageProcessor {
         }
     }
 
+    private fun applyFastSharpen(src: Bitmap, amount: Float): Bitmap {
+        val w = src.width
+        val h = src.height
+        val input = IntArray(w * h)
+        val output = IntArray(w * h)
+        src.getPixels(input, 0, w, 0, 0, w, h)
+        input.copyInto(output)
+
+        val a = amount.coerceIn(0f, 0.7f)
+        for (y in 1 until h - 1) {
+            val row = y * w
+            for (x in 1 until w - 1) {
+                val i = row + x
+                val c = input[i]
+                val t = input[i - w]
+                val b = input[i + w]
+                val l = input[i - 1]
+                val r = input[i + 1]
+
+                val cr = (c shr 16) and 0xFF
+                val cg = (c shr 8) and 0xFF
+                val cb = c and 0xFF
+
+                val avgR = (((t shr 16) and 0xFF) + ((b shr 16) and 0xFF) + ((l shr 16) and 0xFF) + ((r shr 16) and 0xFF)) shr 2
+                val avgG = (((t shr 8) and 0xFF) + ((b shr 8) and 0xFF) + ((l shr 8) and 0xFF) + ((r shr 8) and 0xFF)) shr 2
+                val avgB = ((t and 0xFF) + (b and 0xFF) + (l and 0xFF) + (r and 0xFF)) shr 2
+
+                val nr = (cr + (cr - avgR) * a).roundToInt().coerceIn(0, 255)
+                val ng = (cg + (cg - avgG) * a).roundToInt().coerceIn(0, 255)
+                val nb = (cb + (cb - avgB) * a).roundToInt().coerceIn(0, 255)
+                output[i] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+            }
+        }
+        val res = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        res.setPixels(output, 0, w, 0, 0, w, h)
+        return res
+    }
+
     private fun applyGrain(bitmap: Bitmap, amount: Float) {
         val w = bitmap.width
         val h = bitmap.height
         val pixels = IntArray(w * h)
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-        val strength = (amount * 34f).roundToInt()
+        val strength = (amount * 32f).roundToInt()
         if (strength <= 0) return
 
         for (i in pixels.indices step 2) {
@@ -277,12 +433,12 @@ object ImageProcessor {
     }
 
     fun saveToGallery(context: Context, bitmap: Bitmap, lookId: String): Uri? {
-        val filename = "XPanLeica_${lookId}_${System.currentTimeMillis()}.jpg"
+        val filename = "TartCam_${lookId}_${System.currentTimeMillis()}.jpg"
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, filename)
             put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/XPanLeicaStudio")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/TartCam")
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
         }
@@ -290,7 +446,7 @@ object ImageProcessor {
         val resolver = context.contentResolver
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
         resolver.openOutputStream(uri)?.use { out ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 96, out)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             values.clear()

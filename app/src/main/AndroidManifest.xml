@@ -28,7 +28,7 @@
         <receiver
             android:name=".widget.XPanQuickBarWidget"
             android:exported="true"
-            android:label="XPan × Leica Quick Bar">
+            android:label="Tart Quick Bar">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
