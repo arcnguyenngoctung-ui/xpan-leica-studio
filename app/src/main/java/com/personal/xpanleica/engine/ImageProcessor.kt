@@ -7,7 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import androidx.exifinterface.interfaces.ExifInterface
+import androidx.exifinterface.media.ExifInterface
 import com.personal.xpanleica.model.*
 import java.io.InputStream
 import java.text.SimpleDateFormat
