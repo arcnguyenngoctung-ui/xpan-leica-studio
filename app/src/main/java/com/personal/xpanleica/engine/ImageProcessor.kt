@@ -14,7 +14,6 @@ import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.math.hypot
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
@@ -47,31 +46,58 @@ object ImageProcessor {
         return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
     }
 
+    fun buildColorMatrix(look: ColorLook, intensity: Float): ColorMatrix {
+        val mix = intensity.coerceIn(0f, 1f)
+        val m = look.matrix3x3
+
+        val blended = floatArrayOf(
+            1f + (m[0] - 1f) * mix, m[1] * mix, m[2] * mix, 0f, 0f,
+            m[3] * mix, 1f + (m[4] - 1f) * mix, m[5] * mix, 0f, 0f,
+            m[6] * mix, m[7] * mix, 1f + (m[8] - 1f) * mix, 0f, 0f,
+            0f, 0f, 0f, 1f, 0f
+        )
+
+        val result = ColorMatrix(blended)
+
+        val targetSat = if (look.isBw) 1f - mix else 1f + (look.saturation - 1f) * mix
+        val satMatrix = ColorMatrix().apply { setSaturation(targetSat.coerceIn(0f, 2f)) }
+        result.postConcat(satMatrix)
+
+        val c = 1f + (look.contrast - 1f) * mix
+        val t = (1f - c) * 128f + look.brightness * mix
+        val contrastMatrix = ColorMatrix(
+            floatArrayOf(
+                c, 0f, 0f, 0f, t,
+                0f, c, 0f, 0f, t,
+                0f, 0f, c, 0f, t,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        result.postConcat(contrastMatrix)
+        return result
+    }
+
     fun processAndFrame(
         source: Bitmap,
         aspectMode: AspectRatioMode,
         look: ColorLook,
-        intensity: Float, // 0f..1f
+        intensity: Float,
         config: PersonalConfig
     ): Bitmap {
-        // 1. Crop to target aspect ratio (e.g. XPan 65:24)
         val cropped = cropToRatio(source, aspectMode.ratio)
         val photoW = cropped.width
         val photoH = cropped.height
 
-        // 2. Apply ColorLook matrix + saturation + contrast + brightness
         val graded = Bitmap.createBitmap(photoW, photoH, Bitmap.Config.ARGB_8888)
         val gCanvas = Canvas(graded)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         paint.colorFilter = ColorMatrixColorFilter(buildColorMatrix(look, intensity))
         gCanvas.drawBitmap(cropped, 0f, 0f, paint)
 
-        // 3. Apply subtle organic film grain if enabled
         if (config.grainAmount > 0.02f) {
             applyGrain(graded, config.grainAmount)
         }
 
-        // 4. Apply optical vignette
         val totalVignette = (config.vignetteAmount + look.vignetteBoost * intensity).coerceIn(0f, 1f)
         if (totalVignette > 0.02f) {
             val cx = photoW / 2f
@@ -92,10 +118,19 @@ object ImageProcessor {
             return graded
         }
 
-        // 5. Compose Personal Watermark Frame
-        val padSide = (photoW * 0.032f).roundToInt()
-        val padTop = if (config.frameStyle == FrameStyle.XPAN_FILM) (photoW * 0.044f).roundToInt() else padSide
-        val footerH = max(96, (photoW * 0.096f).roundToInt())
+        val padSide = when (config.frameStyle) {
+            FrameStyle.POLAROID -> (photoW * 0.055f).roundToInt()
+            else -> (photoW * 0.032f).roundToInt()
+        }
+        val padTop = when (config.frameStyle) {
+            FrameStyle.XPAN_FILM -> (photoW * 0.044f).roundToInt()
+            FrameStyle.POLAROID -> (photoW * 0.055f).roundToInt()
+            else -> padSide
+        }
+        val footerH = when (config.frameStyle) {
+            FrameStyle.POLAROID -> max(140, (photoW * 0.145f).roundToInt())
+            else -> max(96, (photoW * 0.096f).roundToInt())
+        }
 
         val outW = photoW + padSide * 2
         val outH = photoH + padTop + footerH
@@ -103,9 +138,10 @@ object ImageProcessor {
         val result = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(result)
 
-        val isLight = config.frameStyle == FrameStyle.LEICA_WHITE
+        val isLight = config.frameStyle == FrameStyle.LEICA_WHITE || config.frameStyle == FrameStyle.POLAROID
         val bgColor = when (config.frameStyle) {
             FrameStyle.LEICA_WHITE -> Color.parseColor("#F8F8F6")
+            FrameStyle.POLAROID -> Color.parseColor("#FDFDFB")
             FrameStyle.HASSELBLAD_DARK -> Color.parseColor("#0E0E11")
             FrameStyle.XPAN_FILM -> Color.parseColor("#070708")
             FrameStyle.NONE -> Color.BLACK
@@ -113,7 +149,6 @@ object ImageProcessor {
         canvas.drawColor(bgColor)
         canvas.drawBitmap(graded, padSide.toFloat(), padTop.toFloat(), null)
 
-        // XPan Film top sprocket edge markings
         if (config.frameStyle == FrameStyle.XPAN_FILM) {
             val filmPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.parseColor("#E08B36")
@@ -126,16 +161,15 @@ object ImageProcessor {
             canvas.drawText("${look.name.uppercase()}   36A ▲", (outW - padSide).toFloat(), topY, filmPaint)
         }
 
-        // Footer typography & personal badge
         val primaryColor = if (isLight) Color.parseColor("#111113") else Color.parseColor("#F4F4F5")
         val mutedColor = if (isLight) Color.parseColor("#6B7280") else Color.parseColor("#A1A1AA")
         val centerY = padTop + photoH + footerH * 0.52f
-        val titleSize = max(22f, footerH * 0.23f)
-        val subSize = max(16f, footerH * 0.16f)
+        val titleSize = max(22f, footerH * (if (config.frameStyle == FrameStyle.POLAROID) 0.18f else 0.23f))
+        val subSize = max(16f, footerH * (if (config.frameStyle == FrameStyle.POLAROID) 0.125f else 0.16f))
 
         var leftX = padSide.toFloat()
         if (config.badgeStyle != BadgeStyle.NONE) {
-            val radius = max(14f, footerH * 0.17f)
+            val radius = max(14f, footerH * (if (config.frameStyle == FrameStyle.POLAROID) 0.13f else 0.17f))
             val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = when (config.badgeStyle) {
                     BadgeStyle.LEICA_RED -> Color.parseColor("#E21B24")
@@ -158,7 +192,7 @@ object ImageProcessor {
                 else -> "X"
             }
             canvas.drawText(letter, leftX + radius, centerY + radius * 0.34f, monoPaint)
-            leftX += radius * 2 + footerH * 0.16f
+            leftX += radius * 2 + footerH * 0.15f
         }
 
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -175,7 +209,6 @@ object ImageProcessor {
         canvas.drawText(config.brandName.ifBlank { "PERSONAL EDITION" }.uppercase(), leftX, centerY - subSize * 0.15f, titlePaint)
         canvas.drawText(config.lensTag, leftX, centerY + subSize * 1.15f, subPaint)
 
-        // Right EXIF + Date
         val rightX = (outW - padSide).toFloat()
         val exifPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = primaryColor
@@ -214,7 +247,6 @@ object ImageProcessor {
             cropY = (source.height - cropH) / 2
         }
 
-        // Cap max width at 2400px for fast responsive processing on mobile
         val maxEdge = 2400
         val cropped = Bitmap.createBitmap(source, cropX, cropY, cropW, cropH)
         return if (max(cropW, cropH) > maxEdge) {
@@ -223,40 +255,6 @@ object ImageProcessor {
         } else {
             cropped
         }
-    }
-
-    private fun buildColorMatrix(look: ColorLook, intensity: Float): ColorMatrix {
-        val mix = intensity.coerceIn(0f, 1f)
-        val m = look.matrix3x3
-
-        // Blend 3x3 look matrix with identity
-        val blended = floatArrayOf(
-            1f + (m[0] - 1f) * mix, m[1] * mix, m[2] * mix, 0f, 0f,
-            m[3] * mix, 1f + (m[4] - 1f) * mix, m[5] * mix, 0f, 0f,
-            m[6] * mix, m[7] * mix, 1f + (m[8] - 1f) * mix, 0f, 0f,
-            0f, 0f, 0f, 1f, 0f
-        )
-
-        val result = ColorMatrix(blended)
-
-        // Saturation
-        val targetSat = if (look.isBw) 1f - mix else 1f + (look.saturation - 1f) * mix
-        val satMatrix = ColorMatrix().apply { setSaturation(targetSat.coerceIn(0f, 2f)) }
-        result.postConcat(satMatrix)
-
-        // Contrast & Brightness
-        val c = 1f + (look.contrast - 1f) * mix
-        val t = (1f - c) * 128f + look.brightness * mix
-        val contrastMatrix = ColorMatrix(
-            floatArrayOf(
-                c, 0f, 0f, 0f, t,
-                0f, c, 0f, 0f, t,
-                0f, 0f, c, 0f, t,
-                0f, 0f, 0f, 1f, 0f
-            )
-        )
-        result.postConcat(contrastMatrix)
-        return result
     }
 
     private fun applyGrain(bitmap: Bitmap, amount: Float) {
@@ -292,7 +290,7 @@ object ImageProcessor {
         val resolver = context.contentResolver
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
         resolver.openOutputStream(uri)?.use { out ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 94, out)
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             values.clear()

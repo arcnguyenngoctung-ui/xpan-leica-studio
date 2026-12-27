@@ -4,7 +4,7 @@ import android.content.Context
 import com.personal.xpanleica.model.*
 
 class ConfigStore(context: Context) {
-    private val prefs = context.getSharedPreferences("xpan_leica_personal_prefs", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences("xpan_leica_pro_v2", Context.MODE_PRIVATE)
 
     fun load(): PersonalConfig {
         return PersonalConfig(
@@ -17,8 +17,10 @@ class ConfigStore(context: Context) {
             badgeStyle = runCatching { BadgeStyle.valueOf(prefs.getString("badgeStyle", BadgeStyle.LEICA_RED.name)!!) }.getOrDefault(BadgeStyle.LEICA_RED),
             shutterSfx = runCatching { ShutterSfxStyle.valueOf(prefs.getString("shutterSfx", ShutterSfxStyle.LEICA_M_CLOTH.name)!!) }.getOrDefault(ShutterSfxStyle.LEICA_M_CLOTH),
             showDate = prefs.getBoolean("showDate", true),
-            grainAmount = prefs.getFloat("grainAmount", 0.15f),
-            vignetteAmount = prefs.getFloat("vignetteAmount", 0.25f)
+            showLevel = prefs.getBoolean("showLevel", true),
+            liveFilterPreview = prefs.getBoolean("liveFilterPreview", true),
+            grainAmount = prefs.getFloat("grainAmount", 0.14f),
+            vignetteAmount = prefs.getFloat("vignetteAmount", 0.24f)
         )
     }
 
@@ -33,6 +35,8 @@ class ConfigStore(context: Context) {
             .putString("badgeStyle", config.badgeStyle.name)
             .putString("shutterSfx", config.shutterSfx.name)
             .putBoolean("showDate", config.showDate)
+            .putBoolean("showLevel", config.showLevel)
+            .putBoolean("liveFilterPreview", config.liveFilterPreview)
             .putFloat("grainAmount", config.grainAmount)
             .putFloat("vignetteAmount", config.vignetteAmount)
             .apply()

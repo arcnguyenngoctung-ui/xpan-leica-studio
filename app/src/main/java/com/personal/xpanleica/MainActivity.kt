@@ -1,6 +1,7 @@
 package com.personal.xpanleica
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -21,23 +22,39 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.personal.xpanleica.model.CameraBodyMode
 import com.personal.xpanleica.model.ColorLookLibrary
 import com.personal.xpanleica.ui.CameraScreen
+import com.personal.xpanleica.widget.XPanQuickBarWidget
 
 class MainActivity : ComponentActivity() {
+
+    private var launchBodyMode by mutableStateOf(CameraBodyMode.XPAN)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleLaunchIntent(intent)
         enableEdgeToEdge()
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = ColorLookLibrary.LeicaRed)) {
-                PermissionGate()
+                PermissionGate(initialBodyMode = launchBodyMode)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleLaunchIntent(intent)
+    }
+
+    private fun handleLaunchIntent(intent: Intent?) {
+        val modeStr = intent?.getStringExtra(XPanQuickBarWidget.EXTRA_LAUNCH_BODY) ?: return
+        launchBodyMode = runCatching { CameraBodyMode.valueOf(modeStr) }.getOrDefault(CameraBodyMode.XPAN)
     }
 }
 
 @Composable
-private fun PermissionGate() {
+private fun PermissionGate(initialBodyMode: CameraBodyMode) {
     val context = LocalContext.current
     var granted by remember {
         mutableStateOf(
@@ -54,7 +71,9 @@ private fun PermissionGate() {
     }
 
     if (granted) {
-        CameraScreen()
+        key(initialBodyMode) {
+            CameraScreen(initialBodyMode = initialBodyMode)
+        }
     } else {
         Box(
             modifier = Modifier
@@ -64,9 +83,9 @@ private fun PermissionGate() {
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text("XPAN × LEICA STUDIO", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("XPAN × LEICA PRO", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    "Ứng dụng cần quyền Camera để mở ống ngắm 65:24 trực tiếp và chụp ảnh với bộ màu Leica & Hasselblad.",
+                    "Ứng dụng cần quyền Camera để mở ống ngắm 65:24 trực tiếp, áp bộ màu Leica thời gian thực và chụp ảnh.",
                     color = Color(0xFFA1A1AA),
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center

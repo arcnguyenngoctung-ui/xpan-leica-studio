@@ -2,12 +2,53 @@ package com.personal.xpanleica.model
 
 import androidx.compose.ui.graphics.Color
 
+enum class CameraBodyMode(
+    val label: String,
+    val defaultRatio: AspectRatioMode,
+    val defaultLensTag: String,
+    val defaultSfx: ShutterSfxStyle,
+    val defaultBadge: BadgeStyle,
+    val accentHex: Long
+) {
+    XPAN(
+        label = "XPAN",
+        defaultRatio = AspectRatioMode.XPAN_65_24,
+        defaultLensTag = "HASSELBLAD XPAN 45mm f/4",
+        defaultSfx = ShutterSfxStyle.XPAN_ADVANCE,
+        defaultBadge = BadgeStyle.HASSELBLAD_ORANGE,
+        accentHex = 0xFFFF6B00
+    ),
+    LEICA(
+        label = "LEICA M",
+        defaultRatio = AspectRatioMode.LEICA_3_2,
+        defaultLensTag = "LEICA SUMMILUX-M 35mm f/1.4 ASPH",
+        defaultSfx = ShutterSfxStyle.LEICA_M_CLOTH,
+        defaultBadge = BadgeStyle.LEICA_RED,
+        accentHex = 0xFFE21B24
+    ),
+    X2D(
+        label = "X2D 100C",
+        defaultRatio = AspectRatioMode.X2D_4_3,
+        defaultLensTag = "HASSELBLAD XCD 38mm f/2.5V",
+        defaultSfx = ShutterSfxStyle.HASSELBLAD_LEAF,
+        defaultBadge = BadgeStyle.HASSELBLAD_ORANGE,
+        accentHex = 0xFFFF6B00
+    )
+}
+
 enum class AspectRatioMode(val label: String, val shortLabel: String, val ratio: Float) {
     XPAN_65_24("65:24 XPAN", "65:24", 65f / 24f),
-    LEICA_3_2("3:2 LEICA M", "3:2 M", 3f / 2f),
+    LEICA_3_2("3:2 LEICA M", "3:2", 3f / 2f),
     X2D_4_3("4:3 X2D", "4:3", 4f / 3f),
     SQUARE_1_1("1:1 6×6", "1:1", 1f),
     CINE_16_9("16:9 CINE", "16:9", 16f / 9f)
+}
+
+enum class FocalPreset(val label: String, val zoomRatio: Float) {
+    MM_24("24mm", 1.0f),
+    MM_35("35mm", 1.45f),
+    MM_50("50mm", 2.0f),
+    MM_75("75mm", 3.0f)
 }
 
 enum class LookBrand(val label: String) {
@@ -16,31 +57,38 @@ enum class LookBrand(val label: String) {
 }
 
 enum class FrameStyle(val label: String) {
-    LEICA_WHITE("Leica Minimal Trắng"),
-    HASSELBLAD_DARK("Hasselblad Đen Mờ"),
-    XPAN_FILM("Khung Phim XPan"),
+    LEICA_WHITE("Leica Trắng"),
+    HASSELBLAD_DARK("HB Đen Mờ"),
+    XPAN_FILM("Phim XPan"),
+    POLAROID("Gallery"),
     NONE("Tràn viền")
 }
 
 enum class BadgeStyle(val label: String) {
     LEICA_RED("Chấm đỏ Leica"),
-    HASSELBLAD_ORANGE("Chấm cam Hasselblad"),
-    MONO("Đơn sắc tối giản"),
-    NONE("Ẩn huy hiệu")
+    HASSELBLAD_ORANGE("Chấm cam HB"),
+    MONO("Đơn sắc"),
+    NONE("Ẩn")
 }
 
 enum class ShutterSfxStyle(val label: String) {
-    LEICA_M_CLOTH("Leica M Cloth"),
-    HASSELBLAD_LEAF("Hasselblad Leaf"),
-    XPAN_ADVANCE("XPan + Tua phim"),
+    LEICA_M_CLOTH("Leica M"),
+    HASSELBLAD_LEAF("HB Leaf"),
+    XPAN_ADVANCE("XPan Film"),
     SILENT("Im lặng")
 }
 
 enum class GridMode(val label: String) {
-    THIRDS("Lưới 1/3"),
-    GOLDEN("Tỷ lệ vàng"),
-    CROSS("Tâm XPan"),
-    OFF("Tắt lưới")
+    THIRDS("1/3"),
+    GOLDEN("Vàng"),
+    CROSS("Tâm"),
+    OFF("Tắt")
+}
+
+enum class TimerMode(val label: String, val seconds: Int) {
+    OFF("Tắt", 0),
+    SEC_3("3s", 3),
+    SEC_10("10s", 10)
 }
 
 data class ColorLook(
@@ -52,9 +100,9 @@ data class ColorLook(
     val description: String,
     val matrix3x3: FloatArray,
     val contrast: Float,
-    val brightness: Float, // -255..255
+    val brightness: Float,
     val saturation: Float,
-    val vignetteBoost: Float, // 0..1
+    val vignetteBoost: Float,
     val isBw: Boolean = false
 )
 
@@ -68,13 +116,14 @@ data class PersonalConfig(
     val badgeStyle: BadgeStyle = BadgeStyle.LEICA_RED,
     val shutterSfx: ShutterSfxStyle = ShutterSfxStyle.LEICA_M_CLOTH,
     val showDate: Boolean = true,
-    val grainAmount: Float = 0.15f,
-    val vignetteAmount: Float = 0.25f
+    val showLevel: Boolean = true,
+    val liveFilterPreview: Boolean = true,
+    val grainAmount: Float = 0.14f,
+    val vignetteAmount: Float = 0.24f
 )
 
 object ColorLookLibrary {
     val ALL: List<ColorLook> = listOf(
-        // === 6 BỘ MÀU LEICA ===
         ColorLook(
             id = "leica_authentic",
             brand = LookBrand.LEICA,
@@ -105,7 +154,7 @@ object ColorLookLibrary {
             id = "leica_mono_hc",
             brand = LookBrand.LEICA,
             name = "Leica Mono HC",
-            tag = "M11 Monochrom",
+            tag = "M11 Mono",
             swatchHex = 0xFFE4E4E7,
             description = "Đen trắng tương phản cao kiểu cảm biến đơn sắc M11 Monochrom.",
             matrix3x3 = floatArrayOf(0.34f, 0.54f, 0.12f, 0.34f, 0.54f, 0.12f, 0.34f, 0.54f, 0.12f),
@@ -132,7 +181,7 @@ object ColorLookLibrary {
             id = "leica_eternal",
             brand = LookBrand.LEICA,
             name = "Leica Eternal",
-            tag = "Cinema Look",
+            tag = "Cinema",
             swatchHex = 0xFF0E7490,
             description = "Điện ảnh cân bằng bóng râm xanh teal và vùng sáng ấm dịu.",
             matrix3x3 = floatArrayOf(1.02f, 0.02f, -0.03f, -0.01f, 1.01f, 0.02f, -0.02f, 0.03f, 1.02f),
@@ -145,7 +194,7 @@ object ColorLookLibrary {
             id = "leica_blue",
             brand = LookBrand.LEICA,
             name = "Leica Blue",
-            tag = "Nordic Slate",
+            tag = "Nordic",
             swatchHex = 0xFF3B82F6,
             description = "Tông xanh đá lạnh tối giản cho kiến trúc hiện đại & mưa đêm.",
             matrix3x3 = floatArrayOf(0.92f, 0.00f, 0.02f, -0.01f, 0.99f, 0.03f, 0.02f, 0.05f, 1.12f),
@@ -154,8 +203,6 @@ object ColorLookLibrary {
             saturation = 0.82f,
             vignetteBoost = 0.14f
         ),
-
-        // === 4 BỘ MÀU HASSELBLAD / XPAN ===
         ColorLook(
             id = "hb_hncs",
             brand = LookBrand.HASSELBLAD,
@@ -187,7 +234,7 @@ object ColorLookLibrary {
             id = "xpan_cine800t",
             brand = LookBrand.HASSELBLAD,
             name = "XPan Cine 800T",
-            tag = "Night Cinema",
+            tag = "Night 800T",
             swatchHex = 0xFFF97316,
             description = "Phim nhựa tungsten 800T cho ảnh đêm 65:24 ánh đèn cam & bóng xanh.",
             matrix3x3 = floatArrayOf(1.04f, -0.02f, -0.02f, -0.02f, 1.02f, 0.04f, 0.00f, 0.06f, 1.14f),
@@ -200,7 +247,7 @@ object ColorLookLibrary {
             id = "x2d_earth",
             brand = LookBrand.HASSELBLAD,
             name = "X2D Warm Earth",
-            tag = "Arch / Interior",
+            tag = "Arch / Wood",
             swatchHex = 0xFFA16207,
             description = "Tối ưu cho kiến trúc & nội thất: tôn vân gỗ, bê tông trần và nắng chiều.",
             matrix3x3 = floatArrayOf(1.06f, 0.02f, -0.02f, 0.01f, 1.00f, -0.02f, -0.03f, -0.01f, 0.90f),
