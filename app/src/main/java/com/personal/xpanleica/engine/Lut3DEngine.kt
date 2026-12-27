@@ -69,7 +69,7 @@ object Lut3DEngine {
                     }
                     if (line.startsWith("DOMAIN_") || line.startsWith("LUT_1D_SIZE")) continue
 
-                    val parts = line.split(Regex("\s+"))
+                    val parts = line.split(Regex("\\s+"))
                     if (parts.size >= 3) {
                         val r = parts[0].toFloatOrNull()
                         val g = parts[1].toFloatOrNull()
