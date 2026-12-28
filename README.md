@@ -1,9 +1,10 @@
-# Tart Cam v3.0 Ultra — Tungfart Personal Edition
+# Tart Cam v4.0 Pro Max (Android Native — AGSL Film Engine)
 
-Phiên bản nâng cấp toàn diện **v3.0 Ultra** mang logo **Tart** và chữ ký mặc định **Tungfart**:
-- **Màn hình chào "Xin chào, Tungfart."** + Biểu tượng ứng dụng tròn đỏ **TART**
-- **11 bộ màu tích hợp** (thêm huyền thoại **Leica M9 CCD** + 6 bộ Leica + 4 bộ Hasselblad/XPan) & **Nạp file 3D LUT (`.cube`)** trực tiếp từ bộ nhớ máy
-- **Bảng pha màu 2D Palette 4 trục** (*Sáng / Tối / Nhạt / Đậm*) + **Phòng tối màu** cho phép lưu công thức cá nhân (`+ Lưu bộ lọc`)
-- **Hiệu ứng Rửa phim** (Âm bản → Tráng bạc → Hiện màu) & **Phơi sáng kép (2X)** giữ bóng mờ trực tiếp trên ống ngắm
-- **Chế độ HQ 4K (tăng độ sắc nét)** vs **FAST**, **Thước cân bằng 2 trục X2D**, dải tiêu cự `23 / 35 / 50 / 75 / 111mm`
-- **Khung Tạp chí Luna** tự đọc tên máy điện thoại (`Build.MODEL`) kèm **Widget màn hình chính `Tart Quick Bar`**
+Ứng dụng chụp ảnh phong cách **Hasselblad X2D II × Leica M** cá nhân hóa cho **Tungfart** với logo **Tart**.
+
+## Nâng cấp lớn ở bản v4.0 Pro Max
+- **AGSL Live Film Shader (60fps, Android 13+)**: Xem trước đường cong phim (S-curve, nâng đen, nén vùng sáng), tách tông màu bóng/sáng (Split-toning) và tối góc quang học trực tiếp ngay trong khung ngắm.
+- **Đọc EXIF thật từ cảm biến**: Tự động lấy tiêu cự, khẩu độ, tốc độ màn trập và ISO thực tế in lên khung tạp chí Luna / Leica / Hasselblad.
+- **Pinch-to-Zoom + Thanh thước xoay EV cơ khí**: Chụm 2 ngón thu phóng mượt, kéo thanh thước EV với rung Haptic từng khấc.
+- **4 Khay chỉnh nhanh trực tiếp (FILM · 3D LUT · PALETTE · PRO LAB)**: Chỉnh màu ngay dưới ống ngắm mà không bị che khuất khung hình.
+- **Cuộn phim & So sánh Ảnh gốc / Đã tráng phim**: Xem lại nhiều ảnh vừa chụp, bấm so sánh trực tiếp trước/sau và chia sẻ nhanh.

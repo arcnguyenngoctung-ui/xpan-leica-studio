@@ -12,8 +12,8 @@ android {
         applicationId = "com.personal.xpanleica"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "3.0-Ultra"
+        versionCode = 4
+        versionName = "4.0-ProMax"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -31,7 +31,7 @@ android {
         }
         debug {
             applicationIdSuffix = ".debug"
-            versionNameSuffix = "-ultra"
+            versionNameSuffix = "-promax"
         }
     }
 

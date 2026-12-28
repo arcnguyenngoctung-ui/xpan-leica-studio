@@ -29,6 +29,8 @@ object Lut3DEngine {
             ?: emptyList()
     }
 
+    fun deleteLut(file: File): Boolean = runCatching { file.delete() }.getOrDefault(false)
+
     fun importCubeFromUri(context: Context, uri: Uri): CubeLut? {
         val displayName = resolveFileName(context, uri) ?: "Custom_${System.currentTimeMillis()}.cube"
         val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")

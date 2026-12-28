@@ -1,4 +1,4 @@
 <resources>
     <string name="app_name">Tart Cam</string>
-    <string name="widget_quick_bar_desc">Mở nhanh Tart Cam ở chế độ XPAN 65:24, Leica M hoặc X2D</string>
+    <string name="widget_quick_bar_name">Tart Quick Bar</string>
 </resources>

@@ -1,1 +1,1 @@
--keep class com.personal.xpanleica.model.** { *; }
+-keep class com.personal.xpanleica.** { *; }

@@ -1,42 +1,42 @@
-<?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/widget_bg_dark"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingStart="12dp"
-    android:paddingEnd="12dp"
-    android:paddingTop="8dp"
-    android:paddingBottom="8dp">
+    android:padding="10dp">
 
     <TextView
         android:id="@+id/wb_xpan"
         android:layout_width="0dp"
         android:layout_height="40dp"
         android:layout_weight="1"
-        android:layout_marginEnd="6dp"
         android:background="@drawable/widget_pill_orange"
         android:gravity="center"
         android:text="XPAN 65:24"
-        android:textColor="#FFFF944D"
+        android:textColor="#FFFFFF"
         android:textSize="11sp"
-        android:textStyle="bold"
-        android:fontFamily="monospace" />
+        android:textStyle="bold" />
+
+    <Space
+        android:layout_width="8dp"
+        android:layout_height="1dp" />
 
     <TextView
         android:id="@+id/wb_leica"
         android:layout_width="0dp"
         android:layout_height="40dp"
         android:layout_weight="1"
-        android:layout_marginEnd="6dp"
         android:background="@drawable/widget_pill_red"
         android:gravity="center"
-        android:text="LEICA M"
-        android:textColor="#FFFF6B73"
+        android:text="TART M9"
+        android:textColor="#FFFFFF"
         android:textSize="11sp"
-        android:textStyle="bold"
-        android:fontFamily="monospace" />
+        android:textStyle="bold" />
+
+    <Space
+        android:layout_width="8dp"
+        android:layout_height="1dp" />
 
     <TextView
         android:id="@+id/wb_x2d"
@@ -45,9 +45,8 @@
         android:layout_weight="1"
         android:background="@drawable/widget_pill_dark"
         android:gravity="center"
-        android:text="X2D 4:3"
-        android:textColor="#FFF4F4F5"
+        android:text="X2D II"
+        android:textColor="#FFFFFF"
         android:textSize="11sp"
-        android:textStyle="bold"
-        android:fontFamily="monospace" />
+        android:textStyle="bold" />
 </LinearLayout>

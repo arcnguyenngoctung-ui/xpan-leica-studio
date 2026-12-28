@@ -9,6 +9,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
 import com.personal.xpanleica.model.*
+import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.*
@@ -18,6 +19,43 @@ import kotlin.math.roundToInt
 import kotlin.random.Random
 
 object ImageProcessor {
+
+    fun extractRealExif(bytes: ByteArray): RealExifData {
+        return runCatching {
+            ByteArrayInputStream(bytes).use { stream ->
+                readExifFromInterface(ExifInterface(stream))
+            }
+        }.getOrDefault(RealExifData())
+    }
+
+    fun extractRealExifFromUri(context: Context, uri: Uri): RealExifData {
+        return runCatching {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                readExifFromInterface(ExifInterface(stream))
+            } ?: RealExifData()
+        }.getOrDefault(RealExifData())
+    }
+
+    private fun readExifFromInterface(exif: ExifInterface): RealExifData {
+        val isoRaw = exif.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY)
+            ?: exif.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS)
+        val iso = isoRaw?.toIntOrNull()?.let { "ISO $it" }
+
+        val fNum = exif.getAttributeDouble(ExifInterface.TAG_F_NUMBER, -1.0)
+        val aperture = if (fNum > 0.0) String.format(Locale.US, "f/%.1f", fNum) else null
+
+        val exp = exif.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, -1.0)
+        val shutter = when {
+            exp <= 0.0 -> null
+            exp >= 1.0 -> String.format(Locale.US, "%.1fs", exp)
+            else -> "1/${(1.0 / exp).roundToInt().coerceAtLeast(1)}s"
+        }
+
+        val fl35 = exif.getAttributeInt(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, -1)
+        val focalMm = if (fl35 > 0) "${fl35}mm" else null
+
+        return RealExifData(focalMm = focalMm, aperture = aperture, shutter = shutter, iso = iso)
+    }
 
     fun decodeWithExifOrientation(context: Context, uri: Uri): Bitmap? {
         val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
@@ -125,8 +163,9 @@ object ImageProcessor {
         manual: ManualColorTune,
         activeLut: CubeLut?,
         focalLabel: String,
+        realExif: RealExifData,
         config: PersonalConfig
-    ): Bitmap {
+    ): Pair<Bitmap, String> {
         val cropped = cropToRatio(source, aspectMode.ratio, config.qualityMode.maxEdgePx)
         val photoW = cropped.width
         val photoH = cropped.height
@@ -137,16 +176,18 @@ object ImageProcessor {
         paint.colorFilter = ColorMatrixColorFilter(buildColorMatrix(look, intensity, palette, manual))
         gCanvas.drawBitmap(cropped, 0f, 0f, paint)
 
+        applyFilmCurveAndSplitTone(graded, look, intensity, manual.fade)
+
         if (activeLut != null) {
             graded = Lut3DEngine.applyCubeLut(graded, activeLut, intensity)
         }
 
         if (manual.sharpness > 0.05f && config.qualityMode == CaptureQualityMode.HQ) {
-            graded = applyFastSharpen(graded, manual.sharpness * 0.45f)
+            graded = applyFastSharpen(graded, manual.sharpness * 0.55f)
         }
 
         if (config.grainAmount > 0.02f) {
-            applyGrain(graded, config.grainAmount)
+            applyFilmicGrain(graded, config.grainAmount)
         }
 
         val totalVignette = (config.vignetteAmount + look.vignetteBoost * intensity).coerceIn(0f, 1f)
@@ -158,37 +199,87 @@ object ImageProcessor {
             val vigPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = RadialGradient(
                     cx, cy, outerR,
-                    intArrayOf(Color.TRANSPARENT, Color.argb((totalVignette * 185).roundToInt(), 0, 0, 0)),
-                    floatArrayOf(0.36f, 1.0f),
+                    intArrayOf(Color.TRANSPARENT, Color.argb((totalVignette * 190).roundToInt(), 0, 0, 0)),
+                    floatArrayOf(0.35f, 1.0f),
                     Shader.TileMode.CLAMP
                 )
             }
             vCanvas.drawRect(0f, 0f, photoW.toFloat(), photoH.toFloat(), vigPaint)
         }
 
+        val flOut = if (config.useRealExif && realExif.focalMm != null) realExif.focalMm else focalLabel
+        val apOut = if (config.useRealExif && realExif.aperture != null) realExif.aperture else config.aperture
+        val shOut = if (config.useRealExif && realExif.shutter != null) realExif.shutter else config.shutter
+        val isoOut = if (config.useRealExif && realExif.iso != null) realExif.iso else config.iso
+        val exifSummary = "FL $flOut   $apOut   $shOut   $isoOut"
+
         if (config.frameStyle == FrameStyle.NONE) {
-            return graded
+            return Pair(graded, exifSummary)
         }
 
         val lookDisplay = activeLut?.name ?: look.name
-        return if (config.frameStyle == FrameStyle.LUNA_MAGAZINE) {
-            drawLunaMagazineFrame(graded, lookDisplay, focalLabel, config)
+        val framed = if (config.frameStyle == FrameStyle.LUNA_MAGAZINE) {
+            drawLunaMagazineFrame(graded, lookDisplay, exifSummary, config)
         } else {
-            drawClassicFrame(graded, lookDisplay, config)
+            drawClassicFrame(graded, lookDisplay, "$apOut  $shOut  $isoOut", config)
         }
+        return Pair(framed, exifSummary)
+    }
+
+    private fun applyFilmCurveAndSplitTone(
+        bitmap: Bitmap,
+        look: ColorLook,
+        intensity: Float,
+        fadeExtra: Float
+    ) {
+        val mix = intensity.coerceIn(0f, 1f)
+        val lift = (look.shadowLift * mix + fadeExtra * 0.14f).coerceIn(0f, 0.22f)
+        val roll = (look.highlightRoll * mix).coerceIn(0f, 0.30f)
+
+        val lutR = IntArray(256)
+        val lutG = IntArray(256)
+        val lutB = IntArray(256)
+
+        for (i in 0..255) {
+            val x = i / 255f
+            val base = x * (1f - lift) + lift - roll * x * x * (1f - x) * 0.85f
+            val shW = (1f - (x / 0.55f).coerceIn(0f, 1f)) * mix
+            val hiW = ((x - 0.45f) / 0.55f).coerceIn(0f, 1f) * mix
+
+            val r = (base + look.shadowTintR * shW + look.highlightTintR * hiW).coerceIn(0f, 1f)
+            val g = (base + look.shadowTintG * shW + look.highlightTintG * hiW).coerceIn(0f, 1f)
+            val b = (base + look.shadowTintB * shW + look.highlightTintB * hiW).coerceIn(0f, 1f)
+
+            lutR[i] = (r * 255f).roundToInt()
+            lutG[i] = (g * 255f).roundToInt()
+            lutB[i] = (b * 255f).roundToInt()
+        }
+
+        val w = bitmap.width
+        val h = bitmap.height
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        for (i in pixels.indices) {
+            val px = pixels[i]
+            val r = lutR[(px shr 16) and 0xFF]
+            val g = lutG[(px shr 8) and 0xFF]
+            val b = lutB[px and 0xFF]
+            pixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+        bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
     }
 
     private fun drawLunaMagazineFrame(
         photo: Bitmap,
         lookDisplay: String,
-        focalLabel: String,
+        exifSummary: String,
         config: PersonalConfig
     ): Bitmap {
         val photoW = photo.width
         val photoH = photo.height
         val padSide = (photoW * 0.048f).roundToInt()
-        val padTop = max(110, (photoW * 0.115f).roundToInt())
-        val padBottom = max(130, (photoW * 0.135f).roundToInt())
+        val padTop = max(116, (photoW * 0.118f).roundToInt())
+        val padBottom = max(136, (photoW * 0.138f).roundToInt())
 
         val outW = photoW + padSide * 2
         val outH = photoH + padTop + padBottom
@@ -196,15 +287,27 @@ object ImageProcessor {
         val result = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(result)
         canvas.drawColor(Color.parseColor("#FAF9F6"))
+
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#18000000")
+            style = Paint.Style.STROKE
+            strokeWidth = max(2f, photoW * 0.0012f)
+        }
         canvas.drawBitmap(photo, padSide.toFloat(), padTop.toFloat(), null)
+        canvas.drawRect(
+            padSide.toFloat(),
+            padTop.toFloat(),
+            (padSide + photoW).toFloat(),
+            (padTop + photoH).toFloat(),
+            borderPaint
+        )
 
         val centerX = outW / 2f
-
         val topPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#141416")
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             textSize = max(26f, padTop * 0.25f)
-            letterSpacing = 0.28f
+            letterSpacing = 0.30f
             textAlign = Paint.Align.CENTER
         }
         canvas.drawText(
@@ -233,13 +336,17 @@ object ImageProcessor {
         canvas.drawText("${config.logoText.uppercase()}  ·  $deviceLabel", centerX, baseY, modelPaint)
 
         val dateStr = if (config.showDate) "  ·  ${SimpleDateFormat("yyyy.MM.dd", Locale.US).format(Date())}" else ""
-        val exifLine = "FL $focalLabel   ${config.aperture}   ${config.shutter}   ${config.iso}   ·   $lookDisplay$dateStr"
-        canvas.drawText(exifLine, centerX, baseY + padBottom * 0.24f, exifPaint)
+        canvas.drawText("$exifSummary   ·   $lookDisplay$dateStr", centerX, baseY + padBottom * 0.24f, exifPaint)
 
         return result
     }
 
-    private fun drawClassicFrame(photo: Bitmap, lookDisplay: String, config: PersonalConfig): Bitmap {
+    private fun drawClassicFrame(
+        photo: Bitmap,
+        lookDisplay: String,
+        exifShort: String,
+        config: PersonalConfig
+    ): Bitmap {
         val photoW = photo.width
         val photoH = photo.height
         val padSide = when (config.frameStyle) {
@@ -266,7 +373,7 @@ object ImageProcessor {
         val bgColor = when (config.frameStyle) {
             FrameStyle.LEICA_WHITE -> Color.parseColor("#F8F8F6")
             FrameStyle.POLAROID -> Color.parseColor("#FDFDFB")
-            FrameStyle.HASSELBLAD_DARK -> Color.parseColor("#0E0E11")
+            FrameStyle.HASSELBLAD_DARK -> Color.parseColor("#0D0D10")
             FrameStyle.XPAN_FILM -> Color.parseColor("#070708")
             else -> Color.BLACK
         }
@@ -335,8 +442,7 @@ object ImageProcessor {
             textSize = titleSize * 0.86f
             textAlign = Paint.Align.RIGHT
         }
-        val exifLine = listOf(config.aperture, config.shutter, config.iso).filter { it.isNotBlank() }.joinToString("  ")
-        canvas.drawText(exifLine, rightX, centerY - subSize * 0.15f, exifPaint)
+        canvas.drawText(exifShort, rightX, centerY - subSize * 0.15f, exifPaint)
 
         if (config.showDate) {
             val dateStr = SimpleDateFormat("yyyy.MM.dd", Locale.US).format(Date())
@@ -383,7 +489,7 @@ object ImageProcessor {
         src.getPixels(input, 0, w, 0, 0, w, h)
         input.copyInto(output)
 
-        val a = amount.coerceIn(0f, 0.7f)
+        val a = amount.coerceIn(0f, 0.85f)
         for (y in 1 until h - 1) {
             val row = y * w
             for (x in 1 until w - 1) {
@@ -413,21 +519,27 @@ object ImageProcessor {
         return res
     }
 
-    private fun applyGrain(bitmap: Bitmap, amount: Float) {
+    private fun applyFilmicGrain(bitmap: Bitmap, amount: Float) {
         val w = bitmap.width
         val h = bitmap.height
         val pixels = IntArray(w * h)
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-        val strength = (amount * 32f).roundToInt()
+        val strength = (amount * 34f).roundToInt()
         if (strength <= 0) return
 
-        for (i in pixels.indices step 2) {
+        for (i in pixels.indices) {
             val px = pixels[i]
-            val n = Random.nextInt(-strength, strength + 1)
-            val r = (((px shr 16) and 0xFF) + n).coerceIn(0, 255)
-            val g = (((px shr 8) and 0xFF) + n).coerceIn(0, 255)
-            val b = ((px and 0xFF) + n).coerceIn(0, 255)
-            pixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            val r = (px shr 16) and 0xFF
+            val g = (px shr 8) and 0xFF
+            val b = px and 0xFF
+            val lum = (r * 77 + g * 150 + b * 29) shr 8
+            val midWeight = 1f - kotlin.math.abs(lum - 128) / 145f
+            val s = (strength * midWeight.coerceIn(0.25f, 1f)).roundToInt().coerceAtLeast(1)
+            val n = Random.nextInt(-s, s + 1)
+            pixels[i] = (0xFF shl 24) or
+                ((r + n).coerceIn(0, 255) shl 16) or
+                ((g + n).coerceIn(0, 255) shl 8) or
+                (b + n).coerceIn(0, 255)
         }
         bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
     }
@@ -446,7 +558,7 @@ object ImageProcessor {
         val resolver = context.contentResolver
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
         resolver.openOutputStream(uri)?.use { out ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 96, out)
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 97, out)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             values.clear()

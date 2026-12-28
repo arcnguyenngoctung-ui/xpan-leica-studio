@@ -4,7 +4,7 @@ import android.content.Context
 import com.personal.xpanleica.model.*
 
 class ConfigStore(context: Context) {
-    private val prefs = context.getSharedPreferences("tart_cam_v3_ultra", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences("tart_cam_v4_promax", Context.MODE_PRIVATE)
 
     fun load(): PersonalConfig {
         return PersonalConfig(
@@ -14,6 +14,7 @@ class ConfigStore(context: Context) {
             iso = prefs.getString("iso", "ISO 200") ?: "ISO 200",
             aperture = prefs.getString("aperture", "f/1.4") ?: "f/1.4",
             shutter = prefs.getString("shutter", "1/500s") ?: "1/500s",
+            useRealExif = prefs.getBoolean("useRealExif", true),
             frameStyle = runCatching { FrameStyle.valueOf(prefs.getString("frameStyle", FrameStyle.LUNA_MAGAZINE.name)!!) }.getOrDefault(FrameStyle.LUNA_MAGAZINE),
             badgeStyle = runCatching { BadgeStyle.valueOf(prefs.getString("badgeStyle", BadgeStyle.TART_RED.name)!!) }.getOrDefault(BadgeStyle.TART_RED),
             shutterSfx = runCatching { ShutterSfxStyle.valueOf(prefs.getString("shutterSfx", ShutterSfxStyle.LEICA_M_CLOTH.name)!!) }.getOrDefault(ShutterSfxStyle.LEICA_M_CLOTH),
@@ -22,8 +23,8 @@ class ConfigStore(context: Context) {
             showDate = prefs.getBoolean("showDate", true),
             showLevel = prefs.getBoolean("showLevel", true),
             liveFilterPreview = prefs.getBoolean("liveFilterPreview", true),
-            grainAmount = prefs.getFloat("grainAmount", 0.12f),
-            vignetteAmount = prefs.getFloat("vignetteAmount", 0.22f),
+            grainAmount = prefs.getFloat("grainAmount", 0.14f),
+            vignetteAmount = prefs.getFloat("vignetteAmount", 0.24f),
             shotCounter = prefs.getInt("shotCounter", 1)
         )
     }
@@ -36,6 +37,7 @@ class ConfigStore(context: Context) {
             .putString("iso", config.iso)
             .putString("aperture", config.aperture)
             .putString("shutter", config.shutter)
+            .putBoolean("useRealExif", config.useRealExif)
             .putString("frameStyle", config.frameStyle.name)
             .putString("badgeStyle", config.badgeStyle.name)
             .putString("shutterSfx", config.shutterSfx.name)
@@ -51,7 +53,7 @@ class ConfigStore(context: Context) {
     }
 
     fun loadCustomLooks(): List<ColorLook> {
-        val raw = prefs.getString("custom_looks_v3", "") ?: ""
+        val raw = prefs.getString("custom_looks_v4", "") ?: ""
         if (raw.isBlank()) return emptyList()
         return raw.split("\n").mapNotNull { line ->
             val p = line.split("|")
@@ -69,6 +71,7 @@ class ConfigStore(context: Context) {
                 name = name,
                 tag = "Tart Recipe",
                 swatchHex = 0xFF22C55E,
+                accentHex2 = 0xFF065F46,
                 description = "Công thức màu cá nhân do bạn tự lưu.",
                 matrix3x3 = mVals.toFloatArray(),
                 contrast = contrast,
@@ -84,6 +87,6 @@ class ConfigStore(context: Context) {
         val serialized = current.joinToString("\n") { l ->
             "${l.id}|${l.name.replace("|", " ")}|${l.contrast}|${l.brightness}|${l.saturation}|${l.matrix3x3.joinToString(",")}"
         }
-        prefs.edit().putString("custom_looks_v3", serialized).apply()
+        prefs.edit().putString("custom_looks_v4", serialized).apply()
     }
 }

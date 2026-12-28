@@ -4,8 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.ColorMatrixColorFilter
-import android.graphics.RenderEffect
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -24,6 +22,8 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
@@ -37,7 +37,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -53,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -74,6 +77,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.personal.xpanleica.engine.ConfigStore
 import com.personal.xpanleica.engine.CubeLut
+import com.personal.xpanleica.engine.FilmShaderEngine
 import com.personal.xpanleica.engine.ImageProcessor
 import com.personal.xpanleica.engine.Lut3DEngine
 import com.personal.xpanleica.engine.MechanicalSoundEngine
@@ -83,6 +87,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.min
@@ -111,11 +116,12 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
     var intensity by remember { mutableFloatStateOf(1f) }
     var palette by remember { mutableStateOf(PaletteOffset()) }
     var manualTune by remember { mutableStateOf(ManualColorTune()) }
+    var activeTray by remember { mutableStateOf(ActiveToolTray.FILM) }
 
     var gridMode by remember { mutableStateOf(GridMode.THIRDS) }
     var timerMode by remember { mutableStateOf(TimerMode.OFF) }
     var flashMode by remember { mutableIntStateOf(ImageCapture.FLASH_MODE_OFF) }
-    var focalPreset by remember { mutableStateOf(FocalPreset.MM_23) }
+    var currentZoom by remember { mutableFloatStateOf(1.0f) }
     var evStep by remember { mutableFloatStateOf(0f) }
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
 
@@ -133,19 +139,24 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
     var rollAngleDeg by remember { mutableFloatStateOf(0f) }
     var pitchAngleDeg by remember { mutableFloatStateOf(0f) }
 
-    var showPaletteDrawer by remember { mutableStateOf(false) }
-    var showSettingsSheet by remember { mutableStateOf(false) }
+    var showStudioSheet by remember { mutableStateOf(false) }
     var showSaveRecipeDialog by remember { mutableStateOf(false) }
     var newRecipeName by remember { mutableStateOf("") }
-    var showReviewLightbox by remember { mutableStateOf(false) }
-    var lastCapturedBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var lastCapturedUri by remember { mutableStateOf<Uri?>(null) }
+
+    var sessionShots by remember { mutableStateOf<List<CapturedShot>>(emptyList()) }
+    var reviewIndex by remember { mutableIntStateOf(-1) }
 
     var isProcessing by remember { mutableStateOf(false) }
     var shutterFlash by remember { mutableStateOf(false) }
+    var shutterPressed by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
     val activeAccent = Color(bodyMode.accentHex)
+    val shutterScale by animateFloatAsState(
+        targetValue = if (shutterPressed) 0.88f else 1f,
+        animationSpec = tween(90),
+        label = "shutterScale"
+    )
 
     val batteryPct = remember {
         runCatching {
@@ -155,7 +166,7 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
     }
 
     LaunchedEffect(Unit) {
-        delay(1050)
+        delay(950)
         showSplash = false
     }
 
@@ -172,8 +183,8 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
                     val az = event.values[2]
                     val roll = Math.toDegrees(atan2(ax.toDouble(), ay.toDouble())).toFloat()
                     val pitch = Math.toDegrees(atan2(az.toDouble(), ay.toDouble())).toFloat()
-                    rollAngleDeg = rollAngleDeg * 0.8f + roll * 0.2f
-                    pitchAngleDeg = pitchAngleDeg * 0.8f + pitch * 0.2f
+                    rollAngleDeg = rollAngleDeg * 0.82f + roll * 0.18f
+                    pitchAngleDeg = pitchAngleDeg * 0.82f + pitch * 0.18f
                 }
                 override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
             }
@@ -186,23 +197,27 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
         }
     }
 
-    LaunchedEffect(previewViewRef, selectedLook, intensity, palette, manualTune, config.liveFilterPreview) {
+    LaunchedEffect(
+        previewViewRef, selectedLook, intensity, palette, manualTune,
+        config.liveFilterPreview, config.vignetteAmount
+    ) {
         val pv = previewViewRef ?: return@LaunchedEffect
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (config.liveFilterPreview) {
-                val cm = ImageProcessor.buildColorMatrix(selectedLook, intensity, palette, manualTune)
-                pv.setRenderEffect(RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(cm)))
-            } else {
-                pv.setRenderEffect(null)
-            }
-        }
+        FilmShaderEngine.applyLiveEffect(
+            view = pv,
+            enabled = config.liveFilterPreview,
+            look = selectedLook,
+            intensity = intensity,
+            palette = palette,
+            manual = manualTune,
+            vignetteAmount = config.vignetteAmount
+        )
     }
 
-    LaunchedEffect(boundCamera, focalPreset) {
+    LaunchedEffect(boundCamera, currentZoom) {
         val cam = boundCamera ?: return@LaunchedEffect
-        val maxZ = cam.cameraInfo.zoomState.value?.maxZoomRatio ?: 5f
+        val maxZ = cam.cameraInfo.zoomState.value?.maxZoomRatio ?: 8f
         val minZ = cam.cameraInfo.zoomState.value?.minZoomRatio ?: 1f
-        val target = focalPreset.zoomRatio.coerceIn(minZ, maxZ)
+        val target = currentZoom.coerceIn(minZ, maxZ)
         runCatching { cam.cameraControl.setZoomRatio(target) }
     }
 
@@ -219,33 +234,41 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
 
     LaunchedEffect(focusPoint) {
         if (focusPoint != null) {
-            delay(1100)
+            delay(1150)
             focusPoint = null
         }
     }
 
     LaunchedEffect(statusMessage) {
         if (statusMessage != null) {
-            delay(2500)
+            delay(2400)
             statusMessage = null
         }
     }
 
     val flashAlpha by animateFloatAsState(
-        targetValue = if (shutterFlash) 0.9f else 0f,
-        animationSpec = tween(140),
+        targetValue = if (shutterFlash) 0.88f else 0f,
+        animationSpec = tween(130),
         label = "shutterFlash"
     )
 
     val imageCapture = remember {
+        val resSelector = ResolutionSelector.Builder()
+            .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+            .build()
         ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            .setResolutionSelector(resSelector)
+            .setJpegQuality(98)
             .build()
     }
 
     LaunchedEffect(flashMode) {
         imageCapture.flashMode = flashMode
     }
+
+    val currentFocalMm = (23f * currentZoom).roundToInt()
+    val currentFocalLabel = "${currentFocalMm}mm"
 
     val lutPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -272,19 +295,26 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
         if (uri != null) {
             scope.launch {
                 isProcessing = true
-                val pair = withContext(Dispatchers.Default) {
+                val shot = withContext(Dispatchers.Default) {
                     val bmp = ImageProcessor.decodeWithExifOrientation(context, uri) ?: return@withContext null
-                    val framed = ImageProcessor.processAndFrame(
-                        bmp, aspectMode, selectedLook, intensity, palette, manualTune, activeLut, focalPreset.label, config
+                    val realExif = ImageProcessor.extractRealExifFromUri(context, uri)
+                    val (framed, exifText) = ImageProcessor.processAndFrame(
+                        bmp, aspectMode, selectedLook, intensity, palette, manualTune, activeLut, currentFocalLabel, realExif, config
                     )
-                    val saved = ImageProcessor.saveToGallery(context, framed, activeLut?.name ?: selectedLook.id)
-                    Pair(framed, saved)
+                    val savedUri = ImageProcessor.saveToGallery(context, framed, activeLut?.name ?: selectedLook.id)
+                    CapturedShot(
+                        id = System.currentTimeMillis(),
+                        originalBitmap = bmp,
+                        finalBitmap = framed,
+                        uri = savedUri,
+                        lookName = activeLut?.name ?: selectedLook.name,
+                        exifSummary = exifText
+                    )
                 }
                 isProcessing = false
-                if (pair != null && pair.second != null) {
-                    lastCapturedBitmap = pair.first
-                    lastCapturedUri = pair.second
-                    statusMessage = "Đã tráng phim & lưu vào Pictures/TartCam!"
+                if (shot != null && shot.uri != null) {
+                    sessionShots = listOf(shot) + sessionShots.take(11)
+                    statusMessage = "Đã tráng phim & lưu vào Pictures/TartCam"
                 } else {
                     statusMessage = "Không thể xử lý ảnh đã chọn."
                 }
@@ -296,11 +326,11 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
         scope.launch {
             developingBitmap = rawPreview
             developStage = 1
-            delay(210)
+            delay(200)
             developStage = 2
-            delay(210)
+            delay(200)
             developStage = 3
-            delay(220)
+            delay(200)
             developStage = 0
             developingBitmap = null
         }
@@ -309,8 +339,10 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
     fun executeCapture() {
         soundEngine.playShutter(config.shutterSfx)
         scope.launch {
+            shutterPressed = true
             shutterFlash = true
-            delay(130)
+            delay(110)
+            shutterPressed = false
             shutterFlash = false
         }
         isProcessing = true
@@ -325,6 +357,9 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
                     image.close()
 
                     scope.launch {
+                        val realExif = withContext(Dispatchers.Default) {
+                            ImageProcessor.extractRealExif(bytes)
+                        }
                         val rotated = withContext(Dispatchers.Default) {
                             val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withContext null
                             ImageProcessor.rotateBitmap(raw, rotation)
@@ -356,21 +391,27 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
                             runFilmDevelopAnimation(finalInput)
                         }
 
-                        val pair = withContext(Dispatchers.Default) {
-                            val framed = ImageProcessor.processAndFrame(
-                                finalInput, aspectMode, selectedLook, intensity, palette, manualTune, activeLut, focalPreset.label, config
+                        val shot = withContext(Dispatchers.Default) {
+                            val (framed, exifText) = ImageProcessor.processAndFrame(
+                                finalInput, aspectMode, selectedLook, intensity, palette, manualTune,
+                                activeLut, currentFocalLabel, realExif, config
                             )
-                            val saved = ImageProcessor.saveToGallery(context, framed, activeLut?.name ?: selectedLook.id)
-                            Pair(framed, saved)
+                            val savedUri = ImageProcessor.saveToGallery(context, framed, activeLut?.name ?: selectedLook.id)
+                            CapturedShot(
+                                id = System.currentTimeMillis(),
+                                originalBitmap = finalInput,
+                                finalBitmap = framed,
+                                uri = savedUri,
+                                lookName = activeLut?.name ?: selectedLook.name,
+                                exifSummary = exifText
+                            )
                         }
                         isProcessing = false
-                        if (pair != null && pair.second != null) {
-                            lastCapturedBitmap = pair.first
-                            lastCapturedUri = pair.second
+                        if (shot.uri != null) {
+                            sessionShots = listOf(shot) + sessionShots.take(11)
                             config = config.copy(shotCounter = config.shotCounter + 1)
                             configStore.save(config)
-                            val tag = activeLut?.name ?: selectedLook.name
-                            statusMessage = "Đã lưu #${config.shotCounter - 1} • $tag (${config.qualityMode.label})"
+                            statusMessage = "Đã lưu #${config.shotCounter - 1} • ${shot.lookName} • ${shot.exifSummary}"
                         } else {
                             statusMessage = "Lỗi khi lưu ảnh vào Thư viện."
                         }
@@ -408,23 +449,24 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
         else allLooks.filter { it.brand == brandFilter }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF09090B))) {
+    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF060608))) {
         Scaffold(
-            containerColor = Color(0xFF09090B),
+            containerColor = Color(0xFF060608),
             topBar = {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    // Hasselblad / Leica Body Mode Selector
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF151519))
-                            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+                            .background(Color(0xFF121216))
+                            .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(10.dp))
                             .padding(3.dp),
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
@@ -449,7 +491,7 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
                             ) {
                                 Text(
                                     mode.label,
-                                    color = if (selected) Color.White else Color(0xFFA1A1AA),
+                                    color = if (selected) Color.White else Color(0xFF9CA3AF),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     fontFamily = FontFamily.Monospace
@@ -458,43 +500,29 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
                         }
                     }
 
+                    // Pro Hardware Quick Switches
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (doubleExpEnabled) activeAccent.copy(alpha = 0.25f) else Color(0xFF18181C))
-                                .border(1.dp, if (doubleExpEnabled) activeAccent else Color.Transparent, RoundedCornerShape(8.dp))
-                                .clickable {
-                                    doubleExpEnabled = !doubleExpEnabled
-                                    doubleExpFirstFrame = null
-                                    statusMessage = if (doubleExpEnabled) "Bật Phơi sáng kép (chụp 2 tấm chồng)" else "Tắt Phơi sáng kép"
-                                    soundEngine.triggerHaptic(false)
-                                }
-                                .padding(horizontal = 7.dp, vertical = 6.dp)
+                        HardwarePill(
+                            text = "2X",
+                            active = doubleExpEnabled,
+                            activeColor = activeAccent
                         ) {
-                            Text("2X", color = if (doubleExpEnabled) activeAccent else Color(0xFFA1A1AA), fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                            doubleExpEnabled = !doubleExpEnabled
+                            doubleExpFirstFrame = null
+                            statusMessage = if (doubleExpEnabled) "Bật Phơi sáng kép (chụp 2 tấm chồng)" else "Tắt Phơi sáng kép"
+                            soundEngine.triggerHaptic(false)
                         }
 
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0xFF18181C))
-                                .clickable {
-                                    val next = if (config.qualityMode == CaptureQualityMode.HQ) CaptureQualityMode.FAST else CaptureQualityMode.HQ
-                                    config = config.copy(qualityMode = next)
-                                    configStore.save(config)
-                                    statusMessage = "Chế độ: ${next.label}"
-                                    soundEngine.triggerHaptic(false)
-                                }
-                                .padding(horizontal = 7.dp, vertical = 6.dp)
+                        HardwarePill(
+                            text = if (config.qualityMode == CaptureQualityMode.HQ) "HQ" else "FAST",
+                            active = true,
+                            activeColor = if (config.qualityMode == CaptureQualityMode.HQ) Color(0xFF22C55E) else Color(0xFFFACC15)
                         ) {
-                            Text(
-                                if (config.qualityMode == CaptureQualityMode.HQ) "HQ" else "FAST",
-                                color = if (config.qualityMode == CaptureQualityMode.HQ) Color(0xFF22C55E) else Color(0xFFFACC15),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.Monospace
-                            )
+                            val next = if (config.qualityMode == CaptureQualityMode.HQ) CaptureQualityMode.FAST else CaptureQualityMode.HQ
+                            config = config.copy(qualityMode = next)
+                            configStore.save(config)
+                            statusMessage = "Chất lượng: ${next.label}"
+                            soundEngine.triggerHaptic(false)
                         }
 
                         TopIconBtn(
@@ -546,13 +574,22 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
                     .navigationBarsPadding(),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
+                // PRO VIEWFINDER WITH PINCH-TO-ZOOM + TAP-TO-FOCUS + LIVE AGSL SHADER
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .padding(horizontal = 10.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .padding(horizontal = 8.dp)
+                        .clip(RoundedCornerShape(14.dp))
                         .background(Color.Black)
+                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+                        .pointerInput(Unit) {
+                            detectTransformGestures { _, _, zoom, _ ->
+                                if (abs(zoom - 1f) > 0.005f) {
+                                    currentZoom = (currentZoom * zoom).coerceIn(1.0f, 6.0f)
+                                }
+                            }
+                        }
                         .pointerInput(Unit) {
                             detectTapGestures { offset ->
                                 focusPoint = offset
@@ -614,9 +651,9 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
-                                    .padding(bottom = 24.dp)
+                                    .padding(bottom = 26.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(Color.Black.copy(alpha = 0.72f))
+                                    .background(Color.Black.copy(alpha = 0.78f))
                                     .padding(horizontal = 12.dp, vertical = 5.dp)
                             ) {
                                 Text(
@@ -644,6 +681,7 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
                         pitchAngleDeg = pitchAngleDeg
                     )
 
+                    // Top Pro Telemetry Bar inside Viewfinder
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
@@ -654,56 +692,69 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
                     ) {
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color.Black.copy(alpha = 0.58f))
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(Color.Black.copy(alpha = 0.62f))
+                                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(7.dp))
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(activeAccent)
-                            )
+                            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(activeAccent))
                             Text(
-                                "${config.logoText.uppercase()} • AF-C • [${String.format("%04d", config.shotCounter)}] • ${batteryPct}%",
+                                "${config.logoText.uppercase()} · AF-C · #${String.format(Locale.US, "%04d", config.shotCounter)} · ${batteryPct}%",
                                 color = Color.White,
-                                fontSize = 10.sp,
+                                fontSize = 9.sp,
                                 fontFamily = FontFamily.Monospace
                             )
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            if (config.showLevel) {
+                                val levelOk = abs(rollAngleDeg) < 1.5f
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(Color.Black.copy(alpha = 0.62f))
+                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        String.format(Locale.US, "%.1f°", abs(rollAngleDeg)),
+                                        color = if (levelOk) Color(0xFF22C55E) else Color(0xFFD4D4D8),
+                                        fontSize = 9.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
+                            }
+
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(7.dp))
-                                    .background(Color.Black.copy(alpha = 0.58f))
+                                    .background(Color.Black.copy(alpha = 0.62f))
                                     .clickable {
                                         val entries = GridMode.entries
                                         gridMode = entries[(entries.indexOf(gridMode) + 1) % entries.size]
                                         soundEngine.triggerHaptic(false)
                                     }
-                                    .padding(horizontal = 7.dp, vertical = 4.dp)
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
                             ) {
-                                Text("Lưới:${gridMode.label}", color = Color(0xFFD4D4D8), fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                Text("⊞${gridMode.label}", color = Color(0xFFD4D4D8), fontSize = 9.sp, fontFamily = FontFamily.Monospace)
                             }
 
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(7.dp))
-                                        .background(if (config.liveFilterPreview) activeAccent.copy(alpha = 0.3f) else Color.Black.copy(alpha = 0.58f))
-                                        .border(1.dp, if (config.liveFilterPreview) activeAccent else Color.White.copy(alpha = 0.15f), RoundedCornerShape(7.dp))
+                                        .background(if (config.liveFilterPreview) activeAccent.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.62f))
+                                        .border(1.dp, if (config.liveFilterPreview) activeAccent else Color.White.copy(alpha = 0.14f), RoundedCornerShape(7.dp))
                                         .clickable {
                                             config = config.copy(liveFilterPreview = !config.liveFilterPreview)
                                             configStore.save(config)
                                             soundEngine.triggerHaptic(false)
                                         }
-                                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                                        .padding(horizontal = 6.dp, vertical = 4.dp)
                                 ) {
                                     Text(
-                                        if (config.liveFilterPreview) "LIVE" else "GỐC",
+                                        if (config.liveFilterPreview) "LIVE" else "RAW",
                                         color = Color.White,
                                         fontSize = 9.sp,
                                         fontWeight = FontWeight.Bold,
@@ -714,22 +765,23 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
                         }
                     }
 
+                    // Bottom Viewfinder Overlay: Focal Length Pills + Active Look Readout
                     Row(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color.Black.copy(alpha = 0.62f))
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(Color.Black.copy(alpha = 0.66f))
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
                             Text(
-                                activeLut?.let { "LUT: ${it.name}" } ?: selectedLook.name,
+                                activeLut?.let { "3D LUT · ${it.name}" } ?: selectedLook.name,
                                 color = if (activeLut != null) Color(0xFFFACC15) else Color.White,
                                 fontSize = 10.sp,
                                 fontFamily = FontFamily.Monospace,
@@ -741,25 +793,25 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(99.dp))
-                                .background(Color.Black.copy(alpha = 0.62f))
+                                .background(Color.Black.copy(alpha = 0.66f))
                                 .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(99.dp))
                                 .padding(horizontal = 4.dp, vertical = 3.dp),
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             FocalPreset.entries.forEach { preset ->
-                                val active = preset == focalPreset
+                                val active = abs(currentZoom - preset.zoomRatio) < 0.22f
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(99.dp))
                                         .background(if (active) activeAccent else Color.Transparent)
                                         .clickable {
-                                            focalPreset = preset
+                                            currentZoom = preset.zoomRatio
                                             soundEngine.triggerHaptic(false)
                                         }
                                         .padding(horizontal = 7.dp, vertical = 3.dp)
                                 ) {
                                     Text(
-                                        preset.label.removeSuffix("mm"),
+                                        "${preset.mm}",
                                         color = if (active) Color.White else Color(0xFFD4D4D8),
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
@@ -771,53 +823,17 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
 
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (showPaletteDrawer) activeAccent else Color.Black.copy(alpha = 0.65f))
-                                .border(1.dp, if (showPaletteDrawer) activeAccent else Color.White.copy(alpha = 0.2f), RoundedCornerShape(8.dp))
-                                .clickable {
-                                    showPaletteDrawer = !showPaletteDrawer
-                                    soundEngine.triggerHaptic(false)
-                                }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(Color.Black.copy(alpha = 0.66f))
+                                .padding(horizontal = 7.dp, vertical = 4.dp)
                         ) {
-                            Text("Palette", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-                        }
-                    }
-
-                    if (showPaletteDrawer) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(end = 10.dp, bottom = 46.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color(0xE8121216))
-                                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(14.dp))
-                                .padding(10.dp)
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(
-                                    modifier = Modifier.width(136.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("2D PALETTE", color = Color(0xFFA1A1AA), fontSize = 9.sp, fontFamily = FontFamily.Monospace)
-                                    Text(
-                                        "Reset",
-                                        color = activeAccent,
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.clickable {
-                                            palette = PaletteOffset()
-                                            soundEngine.triggerHaptic(false)
-                                        }
-                                    )
-                                }
-                                Palette2DPad(
-                                    offset = palette,
-                                    accentColor = activeAccent,
-                                    onChange = { palette = it }
-                                )
-                            }
+                            Text(
+                                currentFocalLabel,
+                                color = activeAccent,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace
+                            )
                         }
                     }
 
@@ -832,11 +848,11 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
                     if (isProcessing && developStage == 0) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color.Black.copy(alpha = 0.78f))
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.Black.copy(alpha = 0.80f))
                                 .padding(horizontal = 16.dp, vertical = 10.dp)
                         ) {
-                            Text("Đang xử lý ảnh...", color = Color.White, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                            Text("Đang tráng phim HQ...", color = Color.White, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                         }
                     }
 
@@ -844,25 +860,42 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .padding(bottom = 44.dp)
+                                .padding(bottom = 42.dp)
                                 .clip(RoundedCornerShape(99.dp))
-                                .background(Color(0xEE18181B))
-                                .border(1.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(99.dp))
+                                .background(Color(0xEE121216))
+                                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(99.dp))
                                 .padding(horizontal = 14.dp, vertical = 6.dp)
                         ) {
-                            Text(msg, color = Color.White, fontSize = 11.sp)
+                            Text(msg, color = Color.White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
 
-                Spacer(Modifier.height(6.dp))
+                // TACTILE EV MECHANICAL RULER DIAL (Hasselblad X2D II style)
+                TactileEvDial(
+                    ev = evStep,
+                    accentColor = activeAccent,
+                    onEvChange = { newEv ->
+                        if (newEv != evStep) {
+                            evStep = newEv
+                            soundEngine.triggerHaptic(false)
+                        }
+                    },
+                    onReset = {
+                        evStep = 0f
+                        soundEngine.triggerHaptic(false)
+                    }
+                )
 
+                // PRO BOTTOM GRIP DECK (4 Inline Trays: FILM | 3D LUT | PALETTE | PRO LAB)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF111114))
-                        .padding(top = 7.dp, bottom = 10.dp)
+                        .background(Color(0xFF0E0E12))
+                        .border(0.5.dp, Color.White.copy(alpha = 0.06f))
+                        .padding(top = 6.dp, bottom = 10.dp)
                 ) {
+                    // Tool Tray Tabs + Aspect Ratio Selector
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -870,247 +903,462 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            FilterChipPill("All", brandFilter == null) { brandFilter = null }
-                            FilterChipPill("Leica", brandFilter == LookBrand.LEICA) { brandFilter = LookBrand.LEICA }
-                            FilterChipPill("XPan", brandFilter == LookBrand.HASSELBLAD) { brandFilter = LookBrand.HASSELBLAD }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .background(if (activeLut != null) Color(0x33FACC15) else Color(0xFF1E1E24))
-                                    .border(1.dp, if (activeLut != null) Color(0xFFFACC15) else Color.White.copy(alpha = 0.12f), RoundedCornerShape(7.dp))
-                                    .clickable {
-                                        if (activeLut != null) {
-                                            activeLut = null
-                                            statusMessage = "Đã tắt 3D LUT"
-                                        } else {
-                                            lutPicker.launch(arrayOf("*/*"))
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            ActiveToolTray.entries.forEach { tray ->
+                                val sel = tray == activeTray
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(if (sel) activeAccent.copy(alpha = 0.22f) else Color(0xFF17171D))
+                                        .border(1.dp, if (sel) activeAccent else Color.Transparent, RoundedCornerShape(7.dp))
+                                        .clickable {
+                                            activeTray = tray
+                                            soundEngine.triggerHaptic(false)
                                         }
-                                    }
-                                    .padding(horizontal = 7.dp, vertical = 4.dp)
-                            ) {
-                                Text(
-                                    if (activeLut != null) "Tắt LUT" else "+ .CUBE",
-                                    color = if (activeLut != null) Color(0xFFFACC15) else Color(0xFFE4E4E7),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace
-                                )
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        tray.label,
+                                        color = if (sel) Color.White else Color(0xFF9CA3AF),
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
                             }
                         }
 
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        // Compact Aspect Ratio Cycle Pill
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(Color(0xFF17171D))
+                                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(7.dp))
+                                .clickable {
+                                    val list = AspectRatioMode.entries
+                                    aspectMode = list[(list.indexOf(aspectMode) + 1) % list.size]
+                                    soundEngine.triggerHaptic(false)
+                                }
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
                             Text(
-                                "EV${if (evStep > 0) "+" else ""}${String.format("%.1f", evStep)}",
-                                color = if (abs(evStep) > 0.05f) activeAccent else Color(0xFFA1A1AA),
+                                aspectMode.shortLabel,
+                                color = Color.White,
                                 fontSize = 10.sp,
-                                fontFamily = FontFamily.Monospace,
-                                modifier = Modifier.clickable { evStep = 0f }
-                            )
-                            Slider(
-                                value = evStep,
-                                onValueChange = { evStep = (it * 2f).roundToInt() / 2f },
-                                valueRange = -2f..2f,
-                                modifier = Modifier.width(78.dp).height(22.dp),
-                                colors = SliderDefaults.colors(
-                                    thumbColor = Color.White,
-                                    activeTrackColor = activeAccent,
-                                    inactiveTrackColor = Color(0xFF27272A)
-                                )
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace
                             )
                         }
                     }
 
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
-                    ) {
-                        items(savedLutFiles, key = { it.name }) { file: File ->
-                            val isActive = activeLut?.fileName == file.name
-                            Column(
-                                modifier = Modifier
-                                    .width(104.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isActive) Color(0xFF292312) else Color(0xFF18181C))
-                                    .border(1.2.dp, if (isActive) Color(0xFFFACC15) else Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        scope.launch {
-                                            val parsed = withContext(Dispatchers.IO) { Lut3DEngine.parseCubeFile(file) }
-                                            if (parsed != null) {
-                                                activeLut = parsed
-                                                soundEngine.triggerHaptic(false)
-                                                statusMessage = "Đang dùng 3D LUT: ${parsed.name}"
+                    // INLINE TOOL TRAY CONTENT (Live adjustment while watching Viewfinder!)
+                    Box(modifier = Modifier.fillMaxWidth().height(92.dp).padding(top = 6.dp)) {
+                        when (activeTray) {
+                            ActiveToolTray.FILM -> {
+                                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        FilterChipPill("All", brandFilter == null) { brandFilter = null }
+                                        FilterChipPill("Leica", brandFilter == LookBrand.LEICA) { brandFilter = LookBrand.LEICA }
+                                        FilterChipPill("XPan", brandFilter == LookBrand.HASSELBLAD) { brandFilter = LookBrand.HASSELBLAD }
+                                        FilterChipPill("Film", brandFilter == LookBrand.FILM) { brandFilter = LookBrand.FILM }
+                                        if (customLooks.isNotEmpty()) {
+                                            FilterChipPill("Của tôi", brandFilter == LookBrand.CUSTOM) { brandFilter = LookBrand.CUSTOM }
+                                        }
+                                    }
+
+                                    LazyRow(
+                                        contentPadding = PaddingValues(horizontal = 10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        items(filteredLooks, key = { it.id }) { look ->
+                                            val active = activeLut == null && look.id == selectedLook.id
+                                            val borderColor = if (active) activeAccent else Color.White.copy(alpha = 0.10f)
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(106.dp)
+                                                    .height(58.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(
+                                                        Brush.linearGradient(
+                                                            listOf(
+                                                                Color(look.swatchHex).copy(alpha = if (active) 0.42f else 0.18f),
+                                                                Color(look.accentHex2).copy(alpha = if (active) 0.45f else 0.22f),
+                                                                Color(0xFF141418)
+                                                            )
+                                                        )
+                                                    )
+                                                    .border(if (active) 1.6.dp else 1.dp, borderColor, RoundedCornerShape(10.dp))
+                                                    .clickable {
+                                                        activeLut = null
+                                                        selectedLook = look
+                                                        soundEngine.triggerHaptic(false)
+                                                    }
+                                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    verticalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            look.tag.uppercase(),
+                                                            color = Color.White.copy(alpha = 0.72f),
+                                                            fontSize = 8.sp,
+                                                            fontFamily = FontFamily.Monospace,
+                                                            maxLines = 1
+                                                        )
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(7.dp)
+                                                                .clip(CircleShape)
+                                                                .background(Color(look.swatchHex))
+                                                        )
+                                                    }
+                                                    Text(
+                                                        look.name,
+                                                        color = Color.White,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
                                             }
                                         }
                                     }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp)
-                            ) {
-                                Text("3D LUT", color = Color(0xFFFACC15), fontSize = 8.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.height(2.dp))
-                                Text(file.nameWithoutExtension, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-
-                        items(filteredLooks, key = { it.id }) { look ->
-                            val active = activeLut == null && look.id == selectedLook.id
-                            val borderColor = when {
-                                active && look.brand == LookBrand.LEICA -> ColorLookLibrary.LeicaRed
-                                active && look.brand == LookBrand.CUSTOM -> Color(0xFF22C55E)
-                                active -> ColorLookLibrary.HasselOrange
-                                else -> Color.White.copy(alpha = 0.08f)
-                            }
-                            Column(
-                                modifier = Modifier
-                                    .width(108.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (active) Color(0xFF1F1B1D) else Color(0xFF18181C))
-                                    .border(1.2.dp, borderColor, RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        activeLut = null
-                                        selectedLook = look
-                                        soundEngine.triggerHaptic(false)
-                                    }
-                                    .padding(horizontal = 9.dp, vertical = 6.dp)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(Color(look.swatchHex)))
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(look.tag, color = Color(0xFFA1A1AA), fontSize = 9.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                                Spacer(Modifier.height(3.dp))
-                                Text(look.name, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                        }
-                    }
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        AspectRatioMode.entries.forEach { mode ->
-                            val active = mode == aspectMode
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .background(if (active) activeAccent.copy(alpha = 0.2f) else Color(0xFF18181C))
-                                    .border(1.dp, if (active) activeAccent else Color.White.copy(alpha = 0.08f), RoundedCornerShape(7.dp))
-                                    .clickable {
-                                        aspectMode = mode
-                                        soundEngine.triggerHaptic(false)
+                            ActiveToolTray.LUT -> {
+                                Row(
+                                    modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .width(86.dp)
+                                            .height(68.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(activeAccent.copy(alpha = 0.16f))
+                                            .border(1.dp, activeAccent, RoundedCornerShape(10.dp))
+                                            .clickable { lutPicker.launch(arrayOf("*/*")) },
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(Icons.Default.Add, contentDescription = "Nạp LUT", tint = activeAccent, modifier = Modifier.size(20.dp))
+                                        Text("Nạp .CUBE", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
                                     }
-                                    .padding(horizontal = 11.dp, vertical = 5.dp)
-                            ) {
-                                Text(
-                                    mode.shortLabel,
-                                    color = if (active) Color.White else Color(0xFFA1A1AA),
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Medium
-                                )
+
+                                    if (savedLutFiles.isEmpty()) {
+                                        Text(
+                                            "Chưa có 3D LUT nào.\nBấm Nạp .CUBE để thêm màu phim chuyên nghiệp từ máy.",
+                                            color = Color(0xFF9CA3AF),
+                                            fontSize = 11.sp,
+                                            lineHeight = 16.sp
+                                        )
+                                    } else {
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            if (activeLut != null) {
+                                                item {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .width(74.dp)
+                                                            .height(68.dp)
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .background(Color(0xFF1A1A20))
+                                                            .border(1.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(10.dp))
+                                                            .clickable {
+                                                                activeLut = null
+                                                                statusMessage = "Đã tắt 3D LUT"
+                                                            },
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text("Tắt LUT", color = Color(0xFFD4D4D8), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
+                                            }
+                                            items(savedLutFiles, key = { it.name }) { file: File ->
+                                                val isActive = activeLut?.fileName == file.name
+                                                Column(
+                                                    modifier = Modifier
+                                                        .width(108.dp)
+                                                        .height(68.dp)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .background(if (isActive) Color(0xFF2B2412) else Color(0xFF18181E))
+                                                        .border(1.3.dp, if (isActive) Color(0xFFFACC15) else Color.White.copy(alpha = 0.1f), RoundedCornerShape(10.dp))
+                                                        .clickable {
+                                                            scope.launch {
+                                                                val parsed = withContext(Dispatchers.IO) { Lut3DEngine.parseCubeFile(file) }
+                                                                if (parsed != null) {
+                                                                    activeLut = parsed
+                                                                    soundEngine.triggerHaptic(false)
+                                                                    statusMessage = "Đang dùng 3D LUT: ${parsed.name}"
+                                                                }
+                                                            }
+                                                        }
+                                                        .padding(8.dp),
+                                                    verticalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text("3D LUT", color = Color(0xFFFACC15), fontSize = 8.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                                                        Text(
+                                                            "×",
+                                                            color = Color(0xFF9CA3AF),
+                                                            fontSize = 12.sp,
+                                                            modifier = Modifier.clickable {
+                                                                if (activeLut?.fileName == file.name) activeLut = null
+                                                                Lut3DEngine.deleteLut(file)
+                                                                savedLutFiles = Lut3DEngine.listSavedLuts(context)
+                                                            }
+                                                        )
+                                                    }
+                                                    Text(file.nameWithoutExtension, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            ActiveToolTray.PALETTE -> {
+                                Row(
+                                    modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Palette2DPadCompact(
+                                        offset = palette,
+                                        accentColor = activeAccent,
+                                        onChange = { palette = it }
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text("Cường độ màu", color = Color(0xFFD4D4D8), fontSize = 10.sp)
+                                            Text("${(intensity * 100).toInt()}%", color = activeAccent, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                                        }
+                                        Slider(
+                                            value = intensity,
+                                            onValueChange = { intensity = it },
+                                            valueRange = 0f..1f,
+                                            modifier = Modifier.height(24.dp),
+                                            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = activeAccent)
+                                        )
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text(
+                                                "Đặt lại Palette",
+                                                color = Color(0xFF9CA3AF),
+                                                fontSize = 10.sp,
+                                                modifier = Modifier.clickable { palette = PaletteOffset(); intensity = 1f }
+                                            )
+                                            Text(
+                                                "+ Lưu bộ lọc",
+                                                color = Color(0xFF22C55E),
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.clickable { showSaveRecipeDialog = true }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            ActiveToolTray.LAB -> {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    item {
+                                        InlineLabCard("Tương phản", manualTune.contrast, -0.4f..0.5f, activeAccent) {
+                                            manualTune = manualTune.copy(contrast = it)
+                                        }
+                                    }
+                                    item {
+                                        InlineLabCard("Ấm / Lạnh", manualTune.warmth, -0.4f..0.4f, activeAccent) {
+                                            manualTune = manualTune.copy(warmth = it)
+                                        }
+                                    }
+                                    item {
+                                        InlineLabCard("Bão hòa", manualTune.saturation, -0.6f..0.6f, activeAccent) {
+                                            manualTune = manualTune.copy(saturation = it)
+                                        }
+                                    }
+                                    item {
+                                        InlineLabCard("Mờ đen (Fade)", manualTune.fade, 0f..1f, activeAccent) {
+                                            manualTune = manualTune.copy(fade = it)
+                                        }
+                                    }
+                                    item {
+                                        InlineLabCard("Sắc nét HQ", manualTune.sharpness, 0f..1f, activeAccent) {
+                                            manualTune = manualTune.copy(sharpness = it)
+                                        }
+                                    }
+                                    item {
+                                        InlineLabCard("Hạt phim", config.grainAmount, 0f..0.8f, activeAccent) {
+                                            config = config.copy(grainAmount = it)
+                                            configStore.save(config)
+                                        }
+                                    }
+                                    item {
+                                        Column(
+                                            modifier = Modifier
+                                                .width(84.dp)
+                                                .height(68.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(Color(0xFF17261C))
+                                                .border(1.dp, Color(0xFF22C55E), RoundedCornerShape(10.dp))
+                                                .clickable { showSaveRecipeDialog = true },
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center
+                                        ) {
+                                            Text("+ LƯU", color = Color(0xFF22C55E), fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                                            Text("Bộ lọc riêng", color = Color.White, fontSize = 9.sp)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
 
-                    Spacer(Modifier.height(9.dp))
+                    Spacer(Modifier.height(6.dp))
 
+                    // SHUTTER DECK (Film Roll | Machined Shutter | Frame & Studio)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 26.dp),
+                            .padding(horizontal = 24.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
+                        // Film Roll Thumbnail
                         Box(
                             modifier = Modifier
-                                .size(50.dp)
+                                .size(52.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF1E1E24))
-                                .border(1.2.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                                .background(Color(0xFF1A1A20))
+                                .border(1.2.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
                                 .clickable {
-                                    if (lastCapturedBitmap != null) showReviewLightbox = true
+                                    if (sessionShots.isNotEmpty()) reviewIndex = 0
                                     else photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            val bmp = lastCapturedBitmap
-                            if (bmp != null) {
-                                Image(bitmap = bmp.asImageBitmap(), contentDescription = "Ảnh vừa chụp", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                            val latest = sessionShots.firstOrNull()
+                            if (latest != null) {
+                                Image(
+                                    bitmap = latest.finalBitmap.asImageBitmap(),
+                                    contentDescription = "Cuộn phim",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(3.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Color.Black.copy(alpha = 0.72f))
+                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                ) {
+                                    Text("${sessionShots.size}", color = Color.White, fontSize = 8.sp, fontFamily = FontFamily.Monospace)
+                                }
                             } else {
-                                Icon(Icons.Default.PhotoLibrary, contentDescription = "Thư viện", tint = Color(0xFFA1A1AA))
+                                Icon(Icons.Default.PhotoLibrary, contentDescription = "Thư viện", tint = Color(0xFF9CA3AF))
                             }
                         }
 
+                        // Machined Hardware Shutter Button
                         Box(
                             modifier = Modifier
-                                .size(74.dp)
+                                .size(76.dp)
+                                .scale(shutterScale)
                                 .clip(CircleShape)
-                                .background(Color(0xFF1A1A1E))
+                                .background(
+                                    Brush.radialGradient(
+                                        listOf(Color(0xFF2B2B32), Color(0xFF141418))
+                                    )
+                                )
                                 .border(2.5.dp, Color(0xFF71717A), CircleShape)
                                 .clickable(enabled = !isProcessing && countdownSec == 0) { handleShutterClick() },
                             contentAlignment = Alignment.Center
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(56.dp)
+                                    .size(58.dp)
                                     .clip(CircleShape)
-                                    .background(activeAccent),
+                                    .background(activeAccent)
+                                    .border(1.5.dp, Color.White.copy(alpha = 0.28f), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     if (doubleExpEnabled && doubleExpFirstFrame != null) "2/2" else config.logoText,
                                     color = Color.White,
                                     fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.ExtraBold,
                                     fontFamily = FontFamily.SansSerif
                                 )
                             }
                         }
 
-                        Box(
+                        // Frame & Studio Settings Button
+                        Column(
                             modifier = Modifier
-                                .size(50.dp)
+                                .size(52.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF1E1E24))
+                                .background(Color(0xFF1A1A20))
                                 .border(1.2.dp, activeAccent.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
-                                .clickable { showSettingsSheet = true },
-                            contentAlignment = Alignment.Center
+                                .clickable { showStudioSheet = true },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
                         ) {
-                            Icon(Icons.Default.Tune, contentDescription = "Cài đặt", tint = activeAccent)
+                            Icon(Icons.Default.Tune, contentDescription = "Khung & Studio", tint = activeAccent, modifier = Modifier.size(20.dp))
+                            Text("KHUNG", color = Color(0xFFD4D4D8), fontSize = 8.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
                         }
                     }
                 }
             }
         }
 
+        // SPLASH SCREEN
         AnimatedVisibility(
             visible = showSplash,
             enter = fadeIn(tween(150)),
-            exit = fadeOut(tween(420))
+            exit = fadeOut(tween(380))
         ) {
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xFF09090B)),
+                modifier = Modifier.fillMaxSize().background(Color(0xFF060608)),
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Box(
                         modifier = Modifier
-                            .size(72.dp)
+                            .size(76.dp)
                             .clip(CircleShape)
-                            .background(ColorLookLibrary.LeicaRed),
+                            .background(ColorLookLibrary.LeicaRed)
+                            .border(2.dp, Color.White.copy(alpha = 0.25f), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(config.logoText, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(config.logoText, color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
                     }
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text("Xin chào, ${config.brandName}", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                         Text(".", color = ColorLookLibrary.LeicaRed, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
                     }
                     Text(
-                        "TART CAM v3.0 ULTRA  ·  XPAN × LEICA",
+                        "TART CAM v4.0 PRO MAX  ·  AGSL FILM ENGINE",
                         color = Color(0xFF71717A),
                         fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace,
@@ -1121,26 +1369,65 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
         }
     }
 
-    if (showReviewLightbox && lastCapturedBitmap != null) {
+    // FILM ROLL LIGHTBOX WITH BEFORE / AFTER COMPARE
+    if (reviewIndex in sessionShots.indices) {
+        val shot = sessionShots[reviewIndex]
+        var showOriginal by remember(shot.id) { mutableStateOf(false) }
+
         AlertDialog(
-            onDismissRequest = { showReviewLightbox = false },
-            containerColor = Color(0xFF0E0E11),
-            title = { Text("Ảnh vừa tráng phim", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+            onDismissRequest = { reviewIndex = -1 },
+            containerColor = Color(0xFF0D0D11),
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (showOriginal) "Ảnh gốc (Chưa tráng)" else "${shot.lookName} (${reviewIndex + 1}/${sessionShots.size})",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        if (showOriginal) "Xem Đã tráng" else "So sánh Gốc",
+                        color = activeAccent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable { showOriginal = !showOriginal }
+                    )
+                }
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Image(
-                        bitmap = lastCapturedBitmap!!.asImageBitmap(),
+                        bitmap = (if (showOriginal) shot.originalBitmap else shot.finalBitmap).asImageBitmap(),
                         contentDescription = "Preview",
                         contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp).clip(RoundedCornerShape(8.dp))
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp)
+                            .clip(RoundedCornerShape(8.dp))
                     )
-                    Text("Đã lưu tại Pictures/TartCam", color = Color(0xFFA1A1AA), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    Text(shot.exifSummary, color = Color(0xFFA1A1AA), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    if (sessionShots.size > 1) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            TextButton(
+                                onClick = { if (reviewIndex < sessionShots.lastIndex) reviewIndex++ },
+                                enabled = reviewIndex < sessionShots.lastIndex
+                            ) { Text("← Ảnh trước", color = Color.White) }
+                            TextButton(
+                                onClick = { if (reviewIndex > 0) reviewIndex-- },
+                                enabled = reviewIndex > 0
+                            ) { Text("Ảnh mới hơn →", color = Color.White) }
+                        }
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        lastCapturedUri?.let { uri ->
+                        shot.uri?.let { uri ->
                             val share = Intent(Intent.ACTION_SEND).apply {
                                 type = "image/jpeg"
                                 putExtra(Intent.EXTRA_STREAM, uri)
@@ -1153,11 +1440,12 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
                 ) { Text("Chia sẻ", color = Color.White) }
             },
             dismissButton = {
-                TextButton(onClick = { showReviewLightbox = false }) { Text("Đóng", color = Color(0xFFA1A1AA)) }
+                TextButton(onClick = { reviewIndex = -1 }) { Text("Đóng", color = Color(0xFFA1A1AA)) }
             }
         )
     }
 
+    // SAVE CUSTOM FILTER RECIPE DIALOG
     if (showSaveRecipeDialog) {
         AlertDialog(
             onDismissRequest = { showSaveRecipeDialog = false },
@@ -1167,7 +1455,7 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
                 OutlinedTextField(
                     value = newRecipeName,
                     onValueChange = { newRecipeName = it },
-                    label = { Text("Tên bộ lọc (vd: Phố Chiều)") },
+                    label = { Text("Tên bộ lọc (vd: Vinh Phố Chiều)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1188,12 +1476,14 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
                             name = name,
                             tag = "Tart Recipe",
                             swatchHex = 0xFF22C55E,
+                            accentHex2 = 0xFF065F46,
                             description = "Công thức màu cá nhân do bạn tự lưu.",
                             matrix3x3 = m,
                             contrast = (base.contrast + manualTune.contrast).coerceIn(0.6f, 1.8f),
                             brightness = base.brightness + palette.y * 36f,
                             saturation = (base.saturation + manualTune.saturation + palette.x * 0.45f).coerceIn(0f, 2f),
                             vignetteBoost = base.vignetteBoost,
+                            shadowLift = (base.shadowLift + manualTune.fade * 0.14f).coerceIn(0f, 0.22f),
                             isBw = base.isBw
                         )
                         configStore.saveCustomLook(saved)
@@ -1214,10 +1504,11 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
         )
     }
 
-    if (showSettingsSheet) {
+    // FRAME & STUDIO SETTINGS SHEET
+    if (showStudioSheet) {
         ModalBottomSheet(
-            onDismissRequest = { showSettingsSheet = false },
-            containerColor = Color(0xFF141418),
+            onDismissRequest = { showStudioSheet = false },
+            containerColor = Color(0xFF111116),
             contentColor = Color.White
         ) {
             Column(
@@ -1228,7 +1519,7 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
                     .navigationBarsPadding(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("Tart Cam v3.0 — Studio & Chỉnh màu", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text("Tart Cam v4.0 — Khung ảnh & Cài đặt Studio", fontSize = 16.sp, fontWeight = FontWeight.Bold)
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -1255,18 +1546,38 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Text("Kiểu khung Watermark", fontSize = 12.sp, color = Color(0xFFA1A1AA))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Chọn kiểu khung Watermark", fontSize = 12.sp, color = Color(0xFFA1A1AA))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(FrameStyle.entries) { style ->
+                        val sel = config.frameStyle == style
+                        Column(
+                            modifier = Modifier
+                                .width(132.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (sel) activeAccent.copy(alpha = 0.18f) else Color(0xFF1A1A22))
+                                .border(1.2.dp, if (sel) activeAccent else Color.White.copy(alpha = 0.10f), RoundedCornerShape(10.dp))
+                                .clickable { config = config.copy(frameStyle = style); configStore.save(config) }
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(style.label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(style.subtitle, color = Color(0xFF9CA3AF), fontSize = 9.sp, lineHeight = 12.sp)
+                        }
+                    }
+                }
+
+                Text("Màu huy hiệu Logo", fontSize = 12.sp, color = Color(0xFFA1A1AA))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    BadgeStyle.entries.forEach { badge ->
                         FilterChip(
-                            selected = config.frameStyle == style,
-                            onClick = { config = config.copy(frameStyle = style); configStore.save(config) },
-                            label = { Text(style.label, fontSize = 11.sp) }
+                            selected = config.badgeStyle == badge,
+                            onClick = { config = config.copy(badgeStyle = badge); configStore.save(config) },
+                            label = { Text(badge.label, fontSize = 11.sp) }
                         )
                     }
                 }
 
-                Text("Hiệu ứng chụp & Âm thanh màn trập", fontSize = 12.sp, color = Color(0xFFA1A1AA))
+                Text("Hiệu ứng chụp & Tiếng màn trập cơ khí", fontSize = 12.sp, color = Color(0xFFA1A1AA))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     ShutterVisualMode.entries.forEach { vm ->
                         FilterChip(
@@ -1290,38 +1601,17 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
                     }
                 }
 
-                HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("PHÒNG TỐI MÀU (COLOR LAB)", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = activeAccent, fontFamily = FontFamily.Monospace)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            "Đặt lại",
-                            color = Color(0xFFA1A1AA),
-                            fontSize = 11.sp,
-                            modifier = Modifier.clickable { manualTune = ManualColorTune(); palette = PaletteOffset() }
-                        )
-                        Text(
-                            "+ Lưu bộ lọc",
-                            color = Color(0xFF22C55E),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.clickable { showSaveRecipeDialog = true }
-                        )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Tự động đọc EXIF thật từ cảm biến", fontSize = 13.sp, color = Color.White)
+                        Text("In đúng ISO, tốc độ màn trập, khẩu độ thực tế", fontSize = 10.sp, color = Color(0xFF9CA3AF))
                     }
+                    Switch(checked = config.useRealExif, onCheckedChange = { config = config.copy(useRealExif = it); configStore.save(config) })
                 }
-
-                TuneSlider("Cường độ màu", intensity, 0f..1f, "${(intensity * 100).toInt()}%") { intensity = it }
-                TuneSlider("Tương phản", manualTune.contrast, -0.4f..0.5f, "${(manualTune.contrast * 100).toInt()}") { manualTune = manualTune.copy(contrast = it) }
-                TuneSlider("Lạnh ↔ Ấm", manualTune.warmth, -0.4f..0.4f, "${(manualTune.warmth * 100).toInt()}") { manualTune = manualTune.copy(warmth = it) }
-                TuneSlider("Lục lam ↔ Đỏ sậm", manualTune.tint, -0.4f..0.4f, "${(manualTune.tint * 100).toInt()}") { manualTune = manualTune.copy(tint = it) }
-                TuneSlider("Độ bão hòa", manualTune.saturation, -0.6f..0.6f, "${(manualTune.saturation * 100).toInt()}") { manualTune = manualTune.copy(saturation = it) }
-                TuneSlider("Độ sắc nét (HQ)", manualTune.sharpness, 0f..1f, "${(manualTune.sharpness * 100).toInt()}%") { manualTune = manualTune.copy(sharpness = it) }
-                TuneSlider("Hạt phim (Grain)", config.grainAmount, 0f..0.8f, "${(config.grainAmount * 100).toInt()}%") { config = config.copy(grainAmount = it); configStore.save(config) }
-                TuneSlider("Tối góc (Vignette)", config.vignetteAmount, 0f..0.8f, "${(config.vignetteAmount * 100).toInt()}%") { config = config.copy(vignetteAmount = it); configStore.save(config) }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1332,41 +1622,137 @@ fun CameraScreen(initialBodyMode: CameraBodyMode = CameraBodyMode.XPAN) {
                     Switch(checked = config.showLevel, onCheckedChange = { config = config.copy(showLevel = it); configStore.save(config) })
                 }
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Hiển thị ngày chụp trên khung", fontSize = 13.sp, color = Color.White)
+                    Switch(checked = config.showDate, onCheckedChange = { config = config.copy(showDate = it); configStore.save(config) })
+                }
+
                 Button(
-                    onClick = { showSettingsSheet = false },
+                    onClick = { showStudioSheet = false },
                     colors = ButtonDefaults.buttonColors(containerColor = activeAccent),
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("Hoàn tất", color = Color.White, fontWeight = FontWeight.SemiBold) }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
             }
         }
     }
 }
 
 @Composable
-private fun TuneSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, readout: String, onChange: (Float) -> Unit) {
-    Column {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(label, fontSize = 11.sp, color = Color(0xFFD4D4D8))
-            Text(readout, fontSize = 11.sp, color = Color(0xFFA1A1AA), fontFamily = FontFamily.Monospace)
+private fun TactileEvDial(
+    ev: Float,
+    accentColor: Color,
+    onEvChange: (Float) -> Unit,
+    onReset: () -> Unit
+) {
+    var accumPx by remember { mutableFloatStateOf(0f) }
+    val latestEv by rememberUpdatedState(ev)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color(0xFF0C0C10))
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragEnd = { accumPx = 0f },
+                    onHorizontalDrag = { _, dragAmount ->
+                        accumPx += dragAmount
+                        val stepPx = 18f
+                        if (abs(accumPx) >= stepPx) {
+                            val deltaSteps = (accumPx / stepPx).toInt()
+                            accumPx -= deltaSteps * stepPx
+                            val next = ((latestEv + deltaSteps * 0.25f) * 4f).roundToInt() / 4f
+                            onEvChange(next.coerceIn(-2.0f, 2.0f))
+                        }
+                    }
+                )
+            }
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            "EV ${if (ev > 0f) "+" else ""}${String.format(Locale.US, "%.2f", ev)}",
+            color = if (abs(ev) > 0.05f) accentColor else Color(0xFF9CA3AF),
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.Monospace,
+            modifier = Modifier.clickable { onReset() }
+        )
+
+        Canvas(modifier = Modifier.weight(1f).height(16.dp).padding(horizontal = 12.dp)) {
+            val w = size.width
+            val h = size.height
+            val ticks = 17 // -2.0 to +2.0 step 0.25
+            for (i in 0 until ticks) {
+                val x = w * i / (ticks - 1).toFloat()
+                val isMajor = i % 4 == 0
+                val tickH = if (isMajor) h * 0.85f else h * 0.45f
+                drawLine(
+                    color = if (i == 8) Color.White.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.24f),
+                    start = Offset(x, h - tickH),
+                    end = Offset(x, h),
+                    strokeWidth = if (isMajor) 2f else 1.2f
+                )
+            }
+            val norm = (ev + 2f) / 4f
+            val indicatorX = norm.coerceIn(0f, 1f) * w
+            drawLine(accentColor, Offset(indicatorX, 0f), Offset(indicatorX, h), strokeWidth = 3f)
         }
-        Slider(value = value, onValueChange = onChange, valueRange = range, modifier = Modifier.height(28.dp))
+
+        Text("KÉO EV", color = Color(0xFF71717A), fontSize = 8.sp, fontFamily = FontFamily.Monospace)
     }
 }
 
 @Composable
-private fun Palette2DPad(offset: PaletteOffset, accentColor: Color, onChange: (PaletteOffset) -> Unit) {
-    val padSize = 136.dp
+private fun InlineLabCard(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    accentColor: Color,
+    onChange: (Float) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(126.dp)
+            .height(68.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xFF17171D))
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 9.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, color = Color(0xFFD4D4D8), fontSize = 10.sp, maxLines = 1)
+            Text("${(value * 100).toInt()}", color = accentColor, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+        }
+        Slider(
+            value = value,
+            onValueChange = onChange,
+            valueRange = range,
+            modifier = Modifier.height(22.dp),
+            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = accentColor)
+        )
+    }
+}
+
+@Composable
+private fun Palette2DPadCompact(offset: PaletteOffset, accentColor: Color, onChange: (PaletteOffset) -> Unit) {
     Box(
         modifier = Modifier
-            .size(padSize)
+            .size(80.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(
                 Brush.linearGradient(
-                    colors = listOf(Color(0xFF1C2430), Color(0xFF2B241E), Color(0xFF7C3F19))
+                    colors = listOf(Color(0xFF1A2332), Color(0xFF2B241E), Color(0xFF8A4519))
                 )
             )
-            .border(1.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(10.dp))
+            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(10.dp))
             .pointerInput(Unit) {
                 detectDragGestures { change, _ ->
                     change.consume()
@@ -1386,23 +1772,33 @@ private fun Palette2DPad(offset: PaletteOffset, accentColor: Color, onChange: (P
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            for (r in 1..4) {
-                for (c in 1..4) {
-                    drawCircle(Color.White.copy(alpha = 0.22f), radius = 1.6f, center = Offset(w * c / 5f, h * r / 5f))
-                }
-            }
-            drawLine(Color.White.copy(alpha = 0.2f), Offset(w / 2f, 0f), Offset(w / 2f, h), 1f)
-            drawLine(Color.White.copy(alpha = 0.2f), Offset(0f, h / 2f), Offset(w, h / 2f), 1f)
-
+            drawLine(Color.White.copy(alpha = 0.22f), Offset(w / 2f, 0f), Offset(w / 2f, h), 1f)
+            drawLine(Color.White.copy(alpha = 0.22f), Offset(0f, h / 2f), Offset(w, h / 2f), 1f)
             val px = ((offset.x + 1f) / 2f) * w
             val py = ((1f - offset.y) / 2f) * h
-            drawCircle(accentColor, radius = 9f, center = Offset(px, py))
-            drawCircle(Color.White, radius = 9f, center = Offset(px, py), style = Stroke(width = 2f))
+            drawCircle(accentColor, radius = 7f, center = Offset(px, py))
+            drawCircle(Color.White, radius = 7f, center = Offset(px, py), style = Stroke(width = 1.8f))
         }
-        Text("Sáng", color = Color.White.copy(alpha = 0.65f), fontSize = 8.sp, modifier = Modifier.align(Alignment.TopCenter).padding(top = 2.dp))
-        Text("Tối", color = Color.White.copy(alpha = 0.65f), fontSize = 8.sp, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 2.dp))
-        Text("Nhạt", color = Color.White.copy(alpha = 0.65f), fontSize = 8.sp, modifier = Modifier.align(Alignment.CenterStart).padding(start = 3.dp))
-        Text("Đậm", color = Color.White.copy(alpha = 0.65f), fontSize = 8.sp, modifier = Modifier.align(Alignment.CenterEnd).padding(end = 3.dp))
+    }
+}
+
+@Composable
+private fun HardwarePill(text: String, active: Boolean, activeColor: Color, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (active) activeColor.copy(alpha = 0.20f) else Color(0xFF15151A))
+            .border(1.dp, if (active) activeColor.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.08f), RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 7.dp, vertical = 6.dp)
+    ) {
+        Text(
+            text,
+            color = if (active) activeColor else Color(0xFF9CA3AF),
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.Monospace
+        )
     }
 }
 
@@ -1411,9 +1807,9 @@ private fun TopIconBtn(icon: androidx.compose.ui.graphics.vector.ImageVector, ti
     IconButton(
         onClick = onClick,
         modifier = Modifier
-            .size(32.dp)
+            .size(31.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(Color(0xFF18181C))
+            .background(Color(0xFF15151A))
     ) {
         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
     }
@@ -1423,12 +1819,12 @@ private fun TopIconBtn(icon: androidx.compose.ui.graphics.vector.ImageVector, ti
 private fun FilterChipPill(label: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(7.dp))
-            .background(if (selected) Color.White else Color(0xFF1D1D22))
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (selected) Color.White else Color(0xFF1A1A21))
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .padding(horizontal = 8.dp, vertical = 3.dp)
     ) {
-        Text(label, color = if (selected) Color.Black else Color(0xFFA1A1AA), fontSize = 10.sp, fontWeight = FontWeight.Medium)
+        Text(label, color = if (selected) Color.Black else Color(0xFF9CA3AF), fontSize = 9.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -1501,7 +1897,7 @@ private fun ViewfinderOverlay(
 
         val left = (w - frameW) / 2f
         val top = (h - frameH) / 2f
-        val maskColor = Color(0xCC050507)
+        val maskColor = Color(0xCC040406)
 
         if (top > 1f) {
             drawRect(maskColor, Offset(0f, 0f), Size(w, top))
@@ -1516,10 +1912,10 @@ private fun ViewfinderOverlay(
             color = Color.White.copy(alpha = 0.35f),
             topLeft = Offset(left, top),
             size = Size(frameW, frameH),
-            style = Stroke(width = 1.5f)
+            style = Stroke(width = 1.4f)
         )
 
-        val gridColor = Color.White.copy(alpha = 0.24f)
+        val gridColor = Color.White.copy(alpha = 0.22f)
         when (gridMode) {
             GridMode.THIRDS -> {
                 for (i in 1..2) {
@@ -1548,9 +1944,9 @@ private fun ViewfinderOverlay(
         if (showLevel) {
             val cx = left + frameW / 2f
             val cy = top + frameH / 2f
-            val isRollLevel = abs(rollAngleDeg) < 1.8f
+            val isRollLevel = abs(rollAngleDeg) < 1.5f
             val isPitchLevel = abs(pitchAngleDeg) < 3.0f
-            val lvlColor = if (isRollLevel && isPitchLevel) Color(0xFF22C55E) else Color.White.copy(alpha = 0.58f)
+            val lvlColor = if (isRollLevel && isPitchLevel) Color(0xFF22C55E) else Color.White.copy(alpha = 0.56f)
             val halfSpan = 34f
             drawLine(lvlColor, Offset(cx - halfSpan - 12f, cy), Offset(cx - halfSpan - 3f, cy), 2f)
             drawLine(lvlColor, Offset(cx + halfSpan + 3f, cy), Offset(cx + halfSpan + 12f, cy), 2f)
@@ -1563,7 +1959,7 @@ private fun ViewfinderOverlay(
 
         focusPoint?.let { pt ->
             val r = 34f
-            drawRect(color = accentColor, topLeft = Offset(pt.x - r, pt.y - r), size = Size(r * 2, r * 2), style = Stroke(width = 2.5f))
+            drawRect(color = accentColor, topLeft = Offset(pt.x - r, pt.y - r), size = Size(r * 2, r * 2), style = Stroke(width = 2.2f))
         }
     }
 }
